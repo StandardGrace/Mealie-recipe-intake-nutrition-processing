@@ -1,0 +1,2119 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "width": 620,
+        "height": 420,
+        "content": "## Nightly recipe care\nRuns every night at 3:00 (set in **Every night**). Looks at every recipe in Mealie:\n- **New recipe** (added in Mealie): AI tags added to yours (once - a tag you remove stays removed), servings estimated if missing, metric/imperial conversions, nutrition. Nutrition that came with the recipe is kept and rated.\n- **Ingredients or servings changed**: conversions and nutrition redone.\n- **\"Database didn't answer\"**: nutrition tried again.\n- Every AI step gets a second try right away in the other mode (with / without thinking); Health Canada and Mealie get a second, slower try.\n- Anything still failing is tried again the next night.\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = show what would happen, save nothing. Turn it OFF before switching the workflow on.\n- **useThinking** = slower AI with thinking for nutrition.\n\n**Find work** has an **ONLY** list to test on specific recipes."
+      },
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -520
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 3
+            }
+          ]
+        }
+      },
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Start (manual)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "previewOnly",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "s2",
+              "name": "useThinking",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "s_alert",
+              "name": "alertUrl",
+              "value": "http://localhost:5678/webhook/recipe-alerts",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://food-nutrition.canada.ca/api/canadian-nutrient-file/food/?lang=en&type=json",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "Get CNF foods",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Did Health Canada send the food list? (one item, so the run doesn't repeat for every food)\nreturn { json: { ok: $('Get CNF foods').all().some(i => i.json && i.json.food_code) } };\n"
+      },
+      "name": "Check food list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Food_list_OK_",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Food list OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        740,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 60,
+        "unit": "seconds"
+      },
+      "name": "Wait 1 minute",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        900,
+        200
+      ],
+      "webhookId": "7c1f1d5e-nightly-wait-cnf"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://food-nutrition.canada.ca/api/canadian-nutrient-file/food/?lang=en&type=json",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "name": "Get CNF foods (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/organizers/tags?perPage=-1",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get tag list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/recipes?perPage=-1",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get all recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per recipe, so each one can be loaded in full.\nreturn ($('Get all recipes').first().json.items || []).map(r => ({ json: { slug: r.slug } }));\n"
+      },
+      "name": "List recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 50
+            }
+          },
+          "timeout": 30000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get full recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1800,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Recipes Mealie didn't send (busy or timed out) get a second, slower try.\nconst asked = $('List recipes').all().map(i => i.json.slug);\nconst got = $input.all().map(i => i.json);\nconst failed = asked.filter((slug, i) => !(got[i] && got[i].slug));\nreturn failed.length ? failed.map(slug => ({ json: { slug, retry: true } })) : [{ json: { none: true } }];\n"
+      },
+      "name": "Failed loads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Any_failed_loads_",
+              "leftValue": "={{ $json.retry === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Any failed loads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "name": "Wait before reloading",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2320,
+        200
+      ],
+      "webhookId": "7c1f1d5e-nightly-wait-load"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get full recipes (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2500,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Ingredient fingerprint (shared) ----\n// The ingredient lines plus the number of servings, with the ≈ conversions taken out, boiled down to a short code.\n// If it changes, the ingredients (or servings) were edited.\nconst FP_STRIP = /\\s*\\(≈ [^)]*\\)/g;\nconst fpLine = i => {\n  const parsed = !!(i.food || i.unit);\n  const t = parsed ? String(i.display || [i.quantity || '', i.unit && i.unit.name, i.food && i.food.name, i.note].filter(Boolean).join(' ')) : String(i.note || i.originalText || i.display || '');\n  return t.replace(FP_STRIP, '').toLowerCase().replace(/\\s+/g, ' ').trim();\n};\nconst servingsOf = r => Number(r.recipeServings) || Number((String(r.recipeYield || '').match(/\\d+(\\.\\d+)?/) || [])[0]) || 0;\nfunction fingerprint(r) {\n  const s = (r.recipeIngredient || []).map(fpLine).filter(Boolean).join('\\n') + '|' + servingsOf(r);\n  let h = 0x811c9dc5; // FNV-1a\n  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }\n  return h.toString(16).padStart(8, '0') + '-' + s.length;\n}\n\n// ---- Decide what each recipe needs ----\n// ONLY: for testing, put recipe slugs here (the last part of the Mealie link) to work on just those. Empty [] = all.\nconst ONLY = [];\nconst NOTE = 'Nutrition (estimated)';\nconst work = [], baseline = [];\nlet unreadable = 0;\n// Recipes from the first load, plus the second try for any Mealie didn't send the first time.\nconst first = $('Get full recipes').all().map(i => i.json);\nlet loaded = first;\ntry {\n  const again = $('Get full recipes (retry)').all().map(i => i.json);\n  loaded = [...first.filter(r => r && r.slug), ...again];\n} catch (e) { /* every recipe loaded the first time, so there was no second try */ }\nlet firstError = '';\nfor (const r of loaded) {\n  if (!r || !r.slug || !Array.isArray(r.recipeIngredient)) { unreadable++; if (!firstError && r && r.error) firstError = typeof r.error === 'string' ? r.error : (r.error.message || JSON.stringify(r.error)); continue; }\n  if (ONLY.length && !ONLY.includes(r.slug)) continue;\n  const ex = r.extras || {};\n  const nut = (r.notes || []).find(n => n.title === NOTE);\n  const fpNow = fingerprint(r);\n  const fpOld = ex.nightly_fp || '';\n  const hasLines = (r.recipeIngredient || []).map(fpLine).filter(Boolean).length > 0;\n  const retry = !!nut && /nutrition database didn't answer/.test(nut.text || '');\n\n  // Recipes from before this workflow existed (they already have our nutrition note): just record the fingerprint.\n  if (!fpOld && nut && !retry) { baseline.push({ slug: r.slug, name: r.name, extras: { ...ex, nightly_fp: fpNow, nightly_tagged: 'yes' } }); continue; }\n\n  const isNew = !fpOld && !nut;\n  const changed = !!fpOld && fpOld !== fpNow;\n  if (!hasLines) continue; // nothing to work with yet (recipe still being typed in?) - try again another night\n  const plan = {\n    isNew, changed, retry,\n    // tags: once per recipe; 'retry' = the AI didn't answer last time\n    tags: (isNew && ex.nightly_tagged !== 'yes' && !ex.drive_file_id) || ex.nightly_tagged === 'retry',\n    convert: isNew || changed,\n    nutrition: isNew || changed || retry,\n  };\n  // Nutrition that came with the recipe (from its website, or typed into Mealie) is kept for NEW recipes and only rated.\n  // Once the ingredients are edited, those numbers no longer fit, so they get calculated.\n  plan.ownNumbers = isNew && String((r.nutrition || {}).carbohydrateContent || '').trim() !== '' && !isNaN(parseFloat((r.nutrition || {}).carbohydrateContent));\n  if (!plan.tags && !plan.convert && !plan.nutrition) continue;\n  work.push({ slug: r.slug, name: r.name, plan, work: { ...r, extras: ex }, changes: [], warnings: [], pending: [], fields: [] });\n}\nif (!work.length) work.push({ idle: true, plan: {}, slug: '', name: '', changes: [], warnings: [], pending: [], fields: [] });\nreturn [\n  ...baseline.map(b => ({ json: { baseline: true, slug: b.slug, name: b.name, payload: { extras: b.extras } } })),\n  ...work.map(w => ({ json: { baseline: false, ...w, unreadable, loadError: firstError } }))\n];\n"
+      },
+      "name": "Find work",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Existing_recipe_",
+              "leftValue": "={{ $json.baseline === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Existing recipe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Record_fingerprint_",
+              "leftValue": "={{ !($('Settings').first().json.previewOnly === true || String($('Settings').first().json.previewOnly).toLowerCase() === 'true') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Record fingerprint?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3140,
+        -250
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Fingerprints",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3360,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      },
+      "name": "Save fingerprint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3580,
+        -200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// How many existing recipes got their fingerprint saved (one at a time, so Mealie isn't flooded).\nconst rs = $input.all().map(i => i.json);\nconst ok = rs.filter(r => r && r.slug && !r.error).length;\nconst failed = rs.length - ok;\nreturn { json: { ok, failed } };\n"
+      },
+      "name": "Fingerprints saved",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3580,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Recipes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3140,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once at the end.\nconst rs = $input.all().map(i => i.json).filter(r => r.status !== 'idle');\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst found = $('Find work').all().map(i => i.json);\nconst base = found.filter(x => x.baseline).length;\nconst firstWork = found.find(x => !x.baseline) || {};\nconst unreadable = firstWork.unreadable || 0;\nconst ok = rs.filter(r => r.status !== 'failed');\nconst failed = rs.filter(r => r.status === 'failed');\nconst warned = ok.filter(r => r.warnings);\nconst parts = [`${ok.length} recipe(s) worked on`];\nif (failed.length) parts.push(`${failed.length} could not be saved`);\nif (warned.length) parts.push(`${warned.length} with something left for tomorrow night`);\nif (base && preview) parts.push(`${base} existing recipe(s) would get their fingerprint recorded`);\nelse if (base) {\n  let fp = null; try { fp = $('Fingerprints saved').first().json; } catch (e) {}\n  if (fp) parts.push(`${fp.ok} existing recipe(s) got their fingerprint recorded${fp.failed ? `, ${fp.failed} didn't (Mealie busy - tried again tomorrow night)` : ''}`);\n}\nif (unreadable) parts.push(`${unreadable} recipe(s) could not be loaded from Mealie even on a second try (tried again tomorrow night${firstWork.loadError ? `; Mealie said: ${String(firstWork.loadError).slice(0, 150)}` : ''})`);\nreturn [\n  { json: { summary: `${preview ? 'PREVIEW (nothing saved): ' : ''}${parts.join(', ')}.` } },\n  ...ok.map(r => ({ json: r })),\n  ...failed.map(r => ({ json: { FAILED: r.recipe, reason: r.reason, link: r.link } }))\n];\n"
+      },
+      "name": "Final report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Tags_",
+              "leftValue": "={{ $json.plan.tags === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Tags?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask the AI which tags fit this recipe (and how many servings, if the recipe doesn't say).\nconst MODEL = 'qwen3:8b';\nconst it = $json;\nconst r = it.work;\nconst MAIN = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood','Eggs','Beans & Lentils','Pasta','Rice','Potatoes','Vegetarian'];\nconst METHOD = ['Crock-Pot','Pressure Cooker','Oven-Baked','Stovetop','Grill/BBQ','Air Fryer','No-Cook','One-Pot','Sheet Pan','Make-Ahead/Freezer'];\nconst MEAL = ['Breakfast','Lunch','Dinner','Side Dish','Appetizer/Snack','Soup & Stew','Salad','Sandwich/Wrap','Dessert','Bread & Baking','Sauce/Gravy/Dressing','Drink'];\nconst OCCASION = ['Holiday','Christmas','Thanksgiving','Easter','Crowd/Potluck'];\nconst list = v => ({ type: 'array', items: { type: 'string', enum: v } });\nconst schema = {\n  type: 'object',\n  properties: {\n    main_ingredients: list(MAIN), cooking_methods: list(METHOD), meal_types: list(MEAL), occasions: list(OCCASION),\n    quick: { type: 'boolean' }, servings: { type: 'number' }, servings_reason: { type: 'string' }\n  },\n  required: ['main_ingredients', 'cooking_methods', 'meal_types', 'occasions', 'quick', 'servings', 'servings_reason']\n};\nconst system = `You add tags to family recipes. Pick from each list only what clearly applies. Definitions:\n- main_ingredients: the main protein or base of the dish. \"Vegetarian\" ONLY if the dish has no meat, poultry, fish or seafood at all.\n- cooking_methods: how it is cooked. \"Oven-Baked\" = cooked or baked in the oven. \"Crock-Pot\" = slow cooker. \"Make-Ahead/Freezer\" = the recipe says it can be made ahead or frozen.\n- meal_types: what kind of dish it is.\n  - \"Dinner\" = a main course. \"Side Dish\" = served alongside a main, never the main itself. \"Appetizer/Snack\" = finger food or starters; for side dishes vs appetizers pick whichever fits best.\n  - \"Dessert\" = a sweet dish eaten after a meal (cakes, pies, cookies, puddings). Never use it for savoury dishes.\n  - \"Bread & Baking\" = recipes whose result IS a bread or baked good (loaves, buns, muffins, biscuits, scones). Do NOT use it just because something goes in the oven; that is \"Oven-Baked\".\n  - \"Sandwich/Wrap\" includes burritos, wraps and sandwiches.\n- occasions: only if the recipe itself points to that occasion.\n- quick: true only if prep plus cook time is clearly 30 minutes or less.\n- servings: the number of adult servings. If the recipe says how many it serves or makes, use that. Otherwise estimate realistically from the quantities.\n- servings_reason: one short phrase explaining the number (for example \"8 tortillas makes 8 burritos\" or \"stated in recipe\").\n\nReturn only JSON matching the schema.`;\nconst ingLine = i => String((i.food || i.unit) ? (i.display || '') : (i.note || i.originalText || i.display || '')).trim();\nconst user = `Recipe: ${r.name}\n${r.description ? `Description: ${r.description}\\n` : ''}Servings: ${r.recipeServings || r.recipeYield || 'not stated'}\nTimes: prep ${r.prepTime || '?'}, cook ${r.cookTime || r.performTime || '?'}, total ${r.totalTime || '?'}\nTags already on it: ${(r.tags || []).map(t => t.name).join(', ') || 'none'}\n\nIngredients:\n${(r.recipeIngredient || []).map(i => (i.title ? `[${i.title}]\\n` : '') + '- ' + ingLine(i)).join('\\n')}\n\nSteps:\n${(r.recipeInstructions || []).map((s, n) => `${n + 1}. ${s.text || ''}`).join('\\n')}`;\nreturn { json: { ...it, body: {\n  model: MODEL, stream: false, think: true, format: schema,\n  options: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 6144 },\n  messages: [{ role: 'system', content: system }, { role: 'user', content: user }]\n} } };\n"
+      },
+      "name": "Build tag request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3580,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama (tags)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3800,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Add the AI's tags to the ones already on the recipe (never removing any), after a safety check.\nconst SRC = 'Build tag request';\nconst RETRY = false; // the second try, without thinking\nconst it = { ...$(SRC).first().json };\ndelete it.body; delete it.tagRetry; delete it.firstError;\nconst w = { ...it.work };\nlet p;\ntry { p = JSON.parse($json.message.content); }\ncatch (e) {\n  const why = $json.error ? (typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))) : ($json.done_reason === 'length' ? 'the AI ran out of room' : 'could not read the AI output');\n  if (!RETRY) return { json: { ...it, tagRetry: true, firstError: why } }; // try again right away, without thinking\n  const first = $(SRC).first().json.firstError;\n  w.extras = { ...w.extras, nightly_tagged: 'retry' };\n  return { json: { ...it, work: w, warnings: [...it.warnings, `Tags not added (with thinking: ${first}; without: ${why}) - will try again tomorrow night`], fields: [...new Set([...it.fields, 'extras'])] } };\n}\nconst tagItems = $('Get tag list').first().json.items || [];\nconst tagByName = Object.fromEntries(tagItems.map(t => [t.name.toLowerCase(), t]));\nlet names = [...(p.main_ingredients || []), ...(p.cooking_methods || []), ...(p.meal_types || []), ...(p.occasions || [])];\nif (p.quick) names.push('Quick (30 min or less)');\n\n// TAG SAFETY CHECK (same rules as the importer): each of these tags must be backed up by the recipe itself.\nconst INGREDIENT_RULES = {\n  'Chicken': /chicken/, 'Beef': /\\bbeef\\b|steak|sirloin|brisket|\\bchuck\\b|\\bveal\\b/, 'Ground Beef': /ground beef|hamburger|minced beef|lean beef|ground chuck/,\n  'Pork': /\\bpork\\b|\\bham\\b|bacon|sausage|chorizo|prosciutto|pancetta|\\blard\\b|pepperoni|salami|kielbasa|bratwurst|\\bribs?\\b/, 'Ham': /\\bham\\b|prosciutto|gammon/,\n  'Bacon': /bacon|pancetta/, 'Sausage': /sausage|chorizo|kielbasa|bratwurst|pepperoni|salami|hot dog|wiener|frank(furter)?s?\\b/, 'Turkey': /turkey/, 'Lamb': /\\blamb\\b|mutton/,\n  'Fish': /\\bfish\\b|salmon|tuna|\\bcod\\b|haddock|tilapia|halibut|trout|\\bsole\\b|pollock|anchov|sardine|mackerel|perch|pickerel|walleye/,\n  'Seafood': /seafood|shrimp|prawn|\\bcrab|lobster|scallop|\\bclams?\\b|mussel|oyster|squid|calamari/, 'Beans & Lentils': /\\bbeans?\\b|lentil|chickpea|garbanzo|split pea/,\n  'Pasta': /pasta|spaghetti|macaroni|noodle|penne|lasagn|fettuccin|linguin|rigatoni|rotini|fusilli|\\borzo\\b|ravioli|tortellini|\\bshells\\b|elbow/,\n  'Rice': /\\brice\\b/, 'Potatoes': /potato|tater|hash brown|\\bfries\\b/, 'Eggs': /\\beggs?\\b|yolks?|egg whites?|egg substitute/\n};\nconst METHOD_RULES = { 'Crock-Pot': /crock|slow cook|slow-cook/, 'Pressure Cooker': /pressure cook|instant pot|instapot/, 'Air Fryer': /air fr(y|ier|yer)/, 'Grill/BBQ': /grill|bbq|barbe?cue/, 'Oven-Baked': /\\boven\\b|\\bbak(e|ed|ing)\\b|broil|\\broast|°|degree/ };\nconst MEAT = /chicken|\\bbeef\\b|steak|\\bpork\\b|\\bham\\b|bacon|sausage|chorizo|prosciutto|pancetta|\\blard\\b|pepperoni|salami|turkey|\\blamb\\b|\\bfish\\b|salmon|tuna|shrimp|prawn|\\bcrab|lobster|scallop|\\bclams?\\b|mussel|oyster|anchov/;\nconst MEAT_TAGS = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood'];\nconst ingLine = i => String((i.food || i.unit) ? (i.display || '') : (i.note || i.originalText || i.display || ''));\nconst ingText = [w.name, ...(w.recipeIngredient || []).map(ingLine)].join('\\n').toLowerCase();\nconst allText = [ingText, w.description || '', ...(w.recipeInstructions || []).map(s => s.text || ''), ...(w.notes || []).map(n => n.text || '')].join('\\n').toLowerCase();\nconst have = new Set((w.tags || []).map(t => t.name));\nnames = [...new Set(names)].filter(t => {\n  if (INGREDIENT_RULES[t] && !INGREDIENT_RULES[t].test(ingText)) return false;\n  if (METHOD_RULES[t] && !METHOD_RULES[t].test(allText)) return false;\n  if (t === 'Vegetarian' && MEAT.test(ingText)) return false;\n  return true;\n});\nif (names.includes('Dessert') && [...names, ...have].some(t => MEAT_TAGS.includes(t))) names = names.filter(t => t !== 'Dessert');\n\nconst added = [];\nconst tags = [...(w.tags || [])];\nfor (const t of names) {\n  const found = tagByName[t.toLowerCase()];\n  if (found && !have.has(found.name)) { tags.push({ id: found.id, name: found.name, slug: found.slug }); added.push(found.name); have.add(found.name); }\n}\n// Servings: only filled in when the recipe has none.\nconst hasServings = Number(w.recipeServings) > 0 || /\\d/.test(String(w.recipeYield || ''));\nconst est = [];\nconst fields = new Set([...it.fields, 'extras']);\nif (!hasServings && Number(p.servings) > 0) {\n  const n = Math.round(Number(p.servings));\n  w.recipeServings = n; w.recipeYield = `${n} servings`;\n  const se = tagByName['servings estimated'];\n  if (se && !have.has(se.name)) { tags.push({ id: se.id, name: se.name, slug: se.slug }); have.add(se.name); }\n  est.push(`Servings (${n}) estimated by AI: ${p.servings_reason || 'no reason given'}`);\n  fields.add('recipeServings'); fields.add('recipeYield');\n}\nif (added.length) est.unshift(`Tags added by AI: ${added.join(', ')}. Remove any that don't fit - they won't be added again.`);\nw.tags = tags;\nif (est.length) {\n  const notes = (w.notes || []).filter(n => n.title !== 'Added automatically');\n  const note = { title: 'Added automatically', text: est.join('\\n') };\n  const at = notes.findIndex(n => n.title === 'Source' || n.title === 'Nutrition (estimated)');\n  notes.splice(at >= 0 ? at : notes.length, 0, note);\n  w.notes = notes;\n  fields.add('notes'); fields.add('tags');\n}\nw.extras = { ...w.extras, nightly_tagged: 'yes' };\nconst changes = [...it.changes, added.length ? `tags added: ${added.join(', ')}` : 'no tags to add'];\nif (est.some(e => e.startsWith('Servings'))) changes.push(`servings estimated: ${w.recipeServings}`);\nreturn { json: { ...it, work: w, changes, fields: [...fields] } };\n"
+      },
+      "name": "Read tags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4020,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Try_tags_again_",
+              "leftValue": "={{ $json.tagRetry === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Try tags again?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4140,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Second try for the tags, right away, without thinking (thinking sometimes runs out of room on long recipes).\nconst it = $json; // what \"Read tags\" passed on (including why the first try failed)\nconst b = $('Build tag request').first().json;\nreturn { json: { ...it, body: { ...b.body, think: false, options: { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 3000 } } } };\n"
+      },
+      "name": "Build tag request (no thinking)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 600000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama (tags, no thinking)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4380,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Add the AI's tags to the ones already on the recipe (never removing any), after a safety check.\nconst SRC = 'Build tag request (no thinking)';\nconst RETRY = true; // the second try, without thinking\nconst it = { ...$(SRC).first().json };\ndelete it.body; delete it.tagRetry; delete it.firstError;\nconst w = { ...it.work };\nlet p;\ntry { p = JSON.parse($json.message.content); }\ncatch (e) {\n  const why = $json.error ? (typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))) : ($json.done_reason === 'length' ? 'the AI ran out of room' : 'could not read the AI output');\n  if (!RETRY) return { json: { ...it, tagRetry: true, firstError: why } }; // try again right away, without thinking\n  const first = $(SRC).first().json.firstError;\n  w.extras = { ...w.extras, nightly_tagged: 'retry' };\n  return { json: { ...it, work: w, warnings: [...it.warnings, `Tags not added (with thinking: ${first}; without: ${why}) - will try again tomorrow night`], fields: [...new Set([...it.fields, 'extras'])] } };\n}\nconst tagItems = $('Get tag list').first().json.items || [];\nconst tagByName = Object.fromEntries(tagItems.map(t => [t.name.toLowerCase(), t]));\nlet names = [...(p.main_ingredients || []), ...(p.cooking_methods || []), ...(p.meal_types || []), ...(p.occasions || [])];\nif (p.quick) names.push('Quick (30 min or less)');\n\n// TAG SAFETY CHECK (same rules as the importer): each of these tags must be backed up by the recipe itself.\nconst INGREDIENT_RULES = {\n  'Chicken': /chicken/, 'Beef': /\\bbeef\\b|steak|sirloin|brisket|\\bchuck\\b|\\bveal\\b/, 'Ground Beef': /ground beef|hamburger|minced beef|lean beef|ground chuck/,\n  'Pork': /\\bpork\\b|\\bham\\b|bacon|sausage|chorizo|prosciutto|pancetta|\\blard\\b|pepperoni|salami|kielbasa|bratwurst|\\bribs?\\b/, 'Ham': /\\bham\\b|prosciutto|gammon/,\n  'Bacon': /bacon|pancetta/, 'Sausage': /sausage|chorizo|kielbasa|bratwurst|pepperoni|salami|hot dog|wiener|frank(furter)?s?\\b/, 'Turkey': /turkey/, 'Lamb': /\\blamb\\b|mutton/,\n  'Fish': /\\bfish\\b|salmon|tuna|\\bcod\\b|haddock|tilapia|halibut|trout|\\bsole\\b|pollock|anchov|sardine|mackerel|perch|pickerel|walleye/,\n  'Seafood': /seafood|shrimp|prawn|\\bcrab|lobster|scallop|\\bclams?\\b|mussel|oyster|squid|calamari/, 'Beans & Lentils': /\\bbeans?\\b|lentil|chickpea|garbanzo|split pea/,\n  'Pasta': /pasta|spaghetti|macaroni|noodle|penne|lasagn|fettuccin|linguin|rigatoni|rotini|fusilli|\\borzo\\b|ravioli|tortellini|\\bshells\\b|elbow/,\n  'Rice': /\\brice\\b/, 'Potatoes': /potato|tater|hash brown|\\bfries\\b/, 'Eggs': /\\beggs?\\b|yolks?|egg whites?|egg substitute/\n};\nconst METHOD_RULES = { 'Crock-Pot': /crock|slow cook|slow-cook/, 'Pressure Cooker': /pressure cook|instant pot|instapot/, 'Air Fryer': /air fr(y|ier|yer)/, 'Grill/BBQ': /grill|bbq|barbe?cue/, 'Oven-Baked': /\\boven\\b|\\bbak(e|ed|ing)\\b|broil|\\broast|°|degree/ };\nconst MEAT = /chicken|\\bbeef\\b|steak|\\bpork\\b|\\bham\\b|bacon|sausage|chorizo|prosciutto|pancetta|\\blard\\b|pepperoni|salami|turkey|\\blamb\\b|\\bfish\\b|salmon|tuna|shrimp|prawn|\\bcrab|lobster|scallop|\\bclams?\\b|mussel|oyster|anchov/;\nconst MEAT_TAGS = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood'];\nconst ingLine = i => String((i.food || i.unit) ? (i.display || '') : (i.note || i.originalText || i.display || ''));\nconst ingText = [w.name, ...(w.recipeIngredient || []).map(ingLine)].join('\\n').toLowerCase();\nconst allText = [ingText, w.description || '', ...(w.recipeInstructions || []).map(s => s.text || ''), ...(w.notes || []).map(n => n.text || '')].join('\\n').toLowerCase();\nconst have = new Set((w.tags || []).map(t => t.name));\nnames = [...new Set(names)].filter(t => {\n  if (INGREDIENT_RULES[t] && !INGREDIENT_RULES[t].test(ingText)) return false;\n  if (METHOD_RULES[t] && !METHOD_RULES[t].test(allText)) return false;\n  if (t === 'Vegetarian' && MEAT.test(ingText)) return false;\n  return true;\n});\nif (names.includes('Dessert') && [...names, ...have].some(t => MEAT_TAGS.includes(t))) names = names.filter(t => t !== 'Dessert');\n\nconst added = [];\nconst tags = [...(w.tags || [])];\nfor (const t of names) {\n  const found = tagByName[t.toLowerCase()];\n  if (found && !have.has(found.name)) { tags.push({ id: found.id, name: found.name, slug: found.slug }); added.push(found.name); have.add(found.name); }\n}\n// Servings: only filled in when the recipe has none.\nconst hasServings = Number(w.recipeServings) > 0 || /\\d/.test(String(w.recipeYield || ''));\nconst est = [];\nconst fields = new Set([...it.fields, 'extras']);\nif (!hasServings && Number(p.servings) > 0) {\n  const n = Math.round(Number(p.servings));\n  w.recipeServings = n; w.recipeYield = `${n} servings`;\n  const se = tagByName['servings estimated'];\n  if (se && !have.has(se.name)) { tags.push({ id: se.id, name: se.name, slug: se.slug }); have.add(se.name); }\n  est.push(`Servings (${n}) estimated by AI: ${p.servings_reason || 'no reason given'}`);\n  fields.add('recipeServings'); fields.add('recipeYield');\n}\nif (added.length) est.unshift(`Tags added by AI: ${added.join(', ')}. Remove any that don't fit - they won't be added again.`);\nw.tags = tags;\nif (est.length) {\n  const notes = (w.notes || []).filter(n => n.title !== 'Added automatically');\n  const note = { title: 'Added automatically', text: est.join('\\n') };\n  const at = notes.findIndex(n => n.title === 'Source' || n.title === 'Nutrition (estimated)');\n  notes.splice(at >= 0 ? at : notes.length, 0, note);\n  w.notes = notes;\n  fields.add('notes'); fields.add('tags');\n}\nw.extras = { ...w.extras, nightly_tagged: 'yes' };\nconst changes = [...it.changes, added.length ? `tags added: ${added.join(', ')}` : 'no tags to add'];\nif (est.some(e => e.startsWith('Servings'))) changes.push(`servings estimated: ${w.recipeServings}`);\nreturn { json: { ...it, work: w, changes, fields: [...fields] } };\n"
+      },
+      "name": "Read tags (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Convert_",
+              "leftValue": "={{ $json.plan.convert === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Convert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- UNIT CONVERSION: adds the other system's amount in brackets, marked with ≈ ----\n// Ingredients: cups/spoons -> grams for common ingredients (known weight per cup), mL for everything else;\n// oz/lb -> g; g/kg -> oz/lb; mL/L -> cups/spoons. Steps: °F <-> °C.\nconst STAPLES = [ // weight per cup, same list as the nutrition workflow\n  { re: /self[- ]?rising flour/, perCup: 125 }, { re: /whole[- ]?wheat flour/, perCup: 120 }, { re: /cake flour/, perCup: 115 },\n  { re: /bread flour/, perCup: 127 },\n  { re: /(all[- ]?purpose|plain|white)? ?flour/, not: /rice|almond|coconut|chickpea|besan|corn|oat|peanut|potato|tapioca|buckwheat|rye|soy|spelt|tortilla/, perCup: 125 },\n  { re: /pancake mix|baking mix|bisquick|cake mix|brownie mix/, perCup: 120 },\n  { re: /brown sugar/, perCup: 220 }, { re: /(powdered|icing|confectioners'?) sugar/, perCup: 120 },\n  { re: /\\bsugar\\b/, not: /brown|powdered|icing|confectioner|coconut|maple|substitute|free/, perCup: 200 },\n  { re: /\\bhoney\\b/, perCup: 340 }, { re: /maple syrup/, perCup: 315 },\n  { re: /\\bbutter\\b/, not: /peanut|almond|apple|nut butter|buttermilk|cookie butter/, perCup: 227 },\n  { re: /\\brice\\b.*\\bcooked\\b|\\bcooked\\b.*\\brice\\b/, not: /flour|cauliflower|vinegar|krispie/, perCup: 160 },\n  { re: /\\brice\\b/, not: /flour|cauliflower|vinegar|krispie|wild|brown/, perCup: 185 },\n  { re: /(rolled|old[- ]fashioned|quick)? ?oats\\b/, perCup: 80 }, { re: /cocoa/, perCup: 85 },\n  { re: /(semi[- ]?sweet|chocolate) chips?|chocolate chunks?/, not: /white|milk choc/, perCup: 170 },\n  { re: /cheddar|mozzarella/, perCup: 113 }, { re: /parmesan/, perCup: 100 }, { re: /cream cheese/, perCup: 230 },\n];\nconst perCupFor = line => {\n  const l = line.toLowerCase().replace(/\\([^)]*\\)/g, ' ');\n  const st = STAPLES.find(s => s.re.test(l) && !(s.not && s.not.test(l)));\n  return st ? st.perCup : 0;\n};\n\nconst FR = { '½': 0.5, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 0.25, '¾': 0.75, '⅛': 0.125 };\nfunction num(t) {\n  t = String(t || '').trim().replace(/([0-9])([½⅓⅔¼¾⅛])/g, '$1 $2');\n  let total = 0, prevWhole = false;\n  for (const part of t.split(/\\s+/)) {\n    if (FR[part] != null) { total += FR[part]; prevWhole = false; }\n    else if (/^\\d+\\/\\d+$/.test(part)) {\n      let [a, b] = part.split('/').map(Number);\n      // \"41/2\" is a typo for 4 1/2 (a real fraction like 3/2 is left alone)\n      if (a >= 10 && a > b && (a % 10) < b) total += Math.floor(a / 10) + (a % 10) / b; else total += a / b;\n      prevWhole = false;\n    }\n    else if (/^\\d+(\\.\\d+)?$/.test(part)) {\n      // \"1 20 oz can\" = one 20-oz can; \"2 16oz bags\" = 32 oz\n      total = prevWhole ? total * Number(part) : total + Number(part);\n      prevWhole = true;\n    }\n  }\n  return total;\n}\n// [pattern, system, kind, factor to mL or g]\nconst UNITS = [\n  [/^(cups?|c\\.?)$/i, 'imp', 'ml', 240], [/^(?:(?:tablespoons?|tbsps?|tbs)\\.?)$/i, 'imp', 'ml', 15], [/^T$/, 'imp', 'ml', 15],\n  [/^(?:(?:teaspoons?|tsps?)\\.?)$/i, 'imp', 'ml', 5], [/^t$/, 'imp', 'ml', 5], [/^(pints?|pt\\.?)$/i, 'imp', 'ml', 473], [/^(quarts?|qt\\.?)$/i, 'imp', 'ml', 946],\n  [/^(oz\\.?|ounces?)$/i, 'imp', 'g', 28.35], [/^(lbs?\\.?|pounds?)$/i, 'imp', 'g', 453.6],\n  [/^(ml|millilitres?|milliliters?)$/i, 'met', 'ml', 1], [/^(l|litres?|liters?)$/i, 'met', 'ml', 1000],\n  [/^(g|grams?|gr\\.?)$/i, 'met', 'g', 1], [/^(kg|kilograms?|kilos?)$/i, 'met', 'g', 1000],\n];\nconst HAS_METRIC = /[\\d½⅓⅔¼¾⅛]\\s*(ml|mL|millilit|g\\b|grams?|kg|l\\b|litre|liter)|°c|ºc|˚c/i;\nconst HAS_IMPERIAL = /[\\d½⅓⅔¼¾⅛]\\s*(cups?|tbsp|tablespoon|tsp|teaspoon|oz|ounce|lbs?\\b|pound)|°f|ºf|˚f/i;\n\n// Read the amount(s) at the start of the line: \"1/3 cup plus 2 TBSP\", \"2-3 cups\", \"1 ½ lb\".\nfunction readAmount(line) {\n  const l = line.replace(/\\([^)]*\\)/g, ' ');\n  const QTY = '((?:\\\\d+\\\\s+)?(?:\\\\d+\\\\/\\\\d+|\\\\d+(?:\\\\.\\\\d+)?)?\\\\s*[½⅓⅔¼¾⅛]?)';\n  const re = new RegExp(`^[\\\\s.,]*(?:plus\\\\s+|and\\\\s+|\\\\+\\\\s*)?${QTY}\\\\s*(?:(-|–|to)\\\\s*${QTY})?\\\\s*(fl\\\\.?\\\\s*oz\\\\.?|fluid ounces?|[A-Za-z.]+)\\\\b`);\n  let rest = l, lo = 0, hi = 0, sys = null, kind = null, ok = false;\n  for (let guard = 0; guard < 3; guard++) {\n    const m = rest.match(re);\n    if (!m || !m[1].trim()) break;\n    let unit, u = m[4];\n    if (/^fl/i.test(u)) unit = [null, 'imp', 'ml', 29.57];\n    else unit = UNITS.find(x => x[0].test(u));\n    if (!unit) break;\n    if ((sys && sys !== unit[1]) || (kind && kind !== unit[2])) break;\n    let a = num(m[1]);\n    if (!a) break;\n    let b = m[3] && m[3].trim() ? num(m[3]) : a;\n    // \"1-1/2 cups\" is one and a half, not a range from 1 down to 1/2\n    if (b < 1 && b < a && Number.isInteger(a)) { a = a + b; b = a; }\n    // \"1 - 8 oz package\" / \"2 - 14.5 oz cans\" = a count of packages of that size, not a range\n    else if (m[2] && m[2] !== 'to' && Number.isInteger(a) && a <= 4 && b >= 4 * a && /^(oz|ounce|fl|fluid|ml|millil|g\\b|gram)/i.test(u)) { a = a * b; b = a; }\n    lo += a * unit[3]; hi += b * unit[3];\n    sys = unit[1]; kind = unit[2]; ok = true;\n    rest = rest.slice(m[0].length);\n  }\n  return ok ? { lo, hi, sys, kind } : null;\n}\n\nconst roundG = g => g < 10 ? Math.round(g * 2) / 2 : g < 500 ? Math.round(g / 5) * 5 : Math.round(g / 10) * 10;\nconst roundMl = ml => ml < 15 ? Math.round(ml * 2) / 2 : ml < 250 ? Math.round(ml / 5) * 5 : Math.round(ml / 10) * 10;\nconst metricText = (v, kind) => {\n  if (kind === 'g') return v >= 1000 ? `${Math.round(v / 100) / 10} kg` : `${roundG(v)} g`;\n  return v >= 1000 ? `${Math.round(v / 100) / 10} L` : `${roundMl(v)} mL`;\n};\nconst FRAC = [[0, ''], [0.25, '¼'], [1 / 3, '⅓'], [0.5, '½'], [2 / 3, '⅔'], [0.75, '¾'], [1, '']];\nfunction nice(x, step) { // whole number plus a kitchen fraction\n  let w = Math.floor(x), f = x - w;\n  const best = FRAC.reduce((p, c) => Math.abs(c[0] - f) < Math.abs(p[0] - f) ? c : p);\n  if (best[0] === 1) { w += 1; return `${w}`; }\n  return w ? `${w}${best[1] ? ' ' + best[1] : ''}` : (best[1] || `${Math.round(x * 100) / 100}`);\n}\nconst imperialText = (v, kind) => {\n  if (kind === 'g') {\n    const oz = v / 28.35;\n    return oz >= 16 ? `${Math.round(v / 453.6 * 10) / 10} lb` : `${oz < 2 ? Math.round(oz * 4) / 4 : Math.round(oz * 2) / 2} oz`;\n  }\n  if (v < 15) return `${nice(v / 5)} tsp`;\n  if (v < 60) return `${nice(v / 15)} tbsp`;\n  const c = nice(v / 240);\n  return `${c} cup${v / 240 > 1.1 ? 's' : ''}`;\n};\n\nfunction convertIngredient(line) {\n  if (!line || line.includes('≈')) return null;\n  if (HAS_METRIC.test(line) && HAS_IMPERIAL.test(line)) return null; // already gives both\n  const a = readAmount(line);\n  if (!a) return null;\n  let text;\n  if (a.sys === 'imp') {\n    if (a.kind === 'ml') {\n      const pc = perCupFor(line);\n      const conv = v => pc ? metricText(v * pc / 240, 'g') : metricText(v, 'ml');\n      text = a.lo === a.hi ? conv(a.lo) : `${conv(a.lo).split(' ')[0]}–${conv(a.hi)}`;\n    } else text = a.lo === a.hi ? metricText(a.lo, 'g') : `${metricText(a.lo, 'g').split(' ')[0]}–${metricText(a.hi, 'g')}`;\n  } else {\n    text = a.lo === a.hi ? imperialText(a.lo, a.kind) : `${imperialText(a.lo, a.kind)}–${imperialText(a.hi, a.kind)}`;\n  }\n  return `${line.trim()} (≈ ${text})`;\n}\n\n// Steps: 350°F -> 350°F (175°C); 200°C -> 200°C (400°F). Skips temperatures that already give both.\nconst fToC = f => { const c = (f - 32) * 5 / 9; return c < 100 ? Math.round(c) : Math.round(c / 5) * 5; };\nconst cToF = c => { const f = c * 9 / 5 + 32; return f >= 250 ? Math.round(f / 25) * 25 : Math.round(f); };\nfunction convertStep(text) {\n  if (!text || text.includes('≈')) return null;\n  const DEG = '\\\\s*(?:°|º|˚|degrees?)?\\\\s*';\n  const re = new RegExp(`(\\\\d{2,3})(?:\\\\s*(?:-|–|to)\\\\s*(\\\\d{2,3}))?${DEG}(F|C|Fahrenheit|Celsius)\\\\b`, 'g');\n  let changed = false;\n  const out = text.replace(re, (m, a, b, unit, offset, whole) => {\n    const after = whole.slice(offset + m.length, offset + m.length + 22);\n    const isF = /^f/i.test(unit);\n    // Already followed by the other unit, e.g. \"350ºF (180ºC)\" or \"400°F/200°C\"\n    const R = '^\\\\s*[(/]?\\\\s*\\\\d{2,3}(\\\\s*[-–]\\\\s*\\\\d{2,3})?\\\\s*(°|º|˚|degrees)?\\\\s*';\n    if (new RegExp(R + (isF ? 'c\\\\b' : 'f\\\\b'), 'i').test(after)) return m;\n    // Preceded by the other unit, e.g. \"200°C (400°F)\" - the second half\n    const before = whole.slice(Math.max(0, offset - 14), offset);\n    if (/[(/]\\s*$/.test(before) && (isF ? /\\d\\s*(°|º|˚|degrees)?\\s*c\\s*[(/]\\s*$/i : /\\d\\s*(°|º|˚|degrees)?\\s*f\\s*[(/]\\s*$/i).test(before)) return m;\n    const conv = isF ? fToC : cToF;\n    const sym = isF ? '°C' : '°F';\n    changed = true;\n    return `${m} (≈ ${conv(Number(a))}${b ? '–' + conv(Number(b)) : ''}${sym})`;\n  });\n  return changed ? out : null;\n}\n\n// ---- Apply to this recipe ----\nconst it = $json;\nconst w = { ...it.work };\nconst STRIP = /\\s*\\(≈ [^)]*\\)/g;\nconst redo = !!it.plan.changed; // ingredients were edited: take off the old conversions and work them out again\nlet ingN = 0, stepN = 0;\nw.recipeIngredient = (w.recipeIngredient || []).map(ing => {\n  const freeText = ing.disableAmount !== false || (!ing.unit && !ing.food && !Number(ing.quantity));\n  if (!freeText) return ing; // lines Mealie has split into amount / unit / food are left alone\n  const current = String(ing.note || ing.originalText || ing.display || '');\n  const before = redo ? current.replace(STRIP, '') : current;\n  const after = convertIngredient(before) || before;\n  if (after === current) return ing;\n  ingN++;\n  return { ...ing, note: after };\n});\nw.recipeInstructions = (w.recipeInstructions || []).map(st => {\n  const current = st.text || '';\n  const before = redo ? current.replace(STRIP, '') : current;\n  const after = convertStep(before) || before;\n  if (after === current) return st;\n  stepN++;\n  return { ...st, text: after };\n});\nconst fields = new Set(it.fields);\nif (ingN) fields.add('recipeIngredient');\nif (stepN) fields.add('recipeInstructions');\nreturn { json: { ...it, work: w, fields: [...fields], changes: [...it.changes, ingN || stepN ? `conversions: ${ingN} ingredient line(s), ${stepN} step(s)` : 'no conversions needed'] } };\n"
+      },
+      "name": "Convert units",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4460,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Nutrition_",
+              "leftValue": "={{ $json.plan.nutrition === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Nutrition?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Own_numbers_",
+              "leftValue": "={{ $json.plan.ownNumbers === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Own numbers?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4900,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The recipe came with its own nutrition numbers (from its website, or typed into Mealie): keep them, just rate them.\nconst MEAL_TAGS = ['Breakfast', 'Lunch', 'Dinner', 'Soup & Stew', 'Salad'];\nconst SNACK_TAGS = ['Side Dish', 'Dessert', 'Appetizer/Snack', 'Drink', 'Bread & Baking', 'Sauce/Gravy/Dressing'];\nconst MEAL_LIMIT = 45, SNACK_LIMIT = 15;\nconst it = $json;\nconst w = { ...it.work };\nconst n = w.nutrition || {};\nconst val = x => { const v = parseFloat(String(x == null ? '' : x).replace(',', '.')); return isNaN(v) ? null : v; };\nconst carbs = val(n.carbohydrateContent), fibre = val(n.fiberContent);\nconst net = Math.max(0, carbs - (fibre || 0));\nconst tagNames = (w.tags || []).map(t => t.name);\nconst isMeal = tagNames.some(t => MEAL_TAGS.includes(t)), isSnack = tagNames.some(t => SNACK_TAGS.includes(t));\nconst limit = isMeal ? MEAL_LIMIT : SNACK_LIMIT;\nconst limitWhy = isMeal ? 'meal' : (isSnack ? 'side, dessert or snack' : 'no meal-type tag, so the snack limit');\nconst rating = net <= limit ? `Diabetic-friendly (${limit} g limit for a ${limitWhy})` : `Over the ${limit} g limit for a ${limitWhy}`;\nconst r1 = x => String(Math.round(x * 10) / 10);\nconst lines = [\n  `Per serving: NET CARBS ${r1(net)} g (carbs ${r1(carbs)} g − fibre ${fibre == null ? '0 g, none listed' : r1(fibre) + ' g'}).`,\n  rating + '.',\n  \"Values from the recipe's own nutrition information (from its website, or entered in Mealie), not checked against the database. If you change the ingredients, the numbers will be calculated instead.\"\n];\nconst notes = (w.notes || []).filter(x => x.title !== 'Nutrition (estimated)');\nconst at = notes.findIndex(x => x.title === 'Source');\nnotes.splice(at >= 0 ? at : notes.length, 0, { title: 'Nutrition (estimated)', text: lines.join('\\n') });\nconst df = ($('Get tag list').first().json.items || []).find(t => t.name === 'Diabetic-friendly');\nlet tags = (w.tags || []).filter(t => t.name !== 'Diabetic-friendly');\nif (rating.startsWith('Diabetic-friendly') && df) tags.push({ id: df.id, name: df.name, slug: df.slug });\nw.notes = notes; w.tags = tags; w.settings = { ...(w.settings || {}), showNutrition: true };\nreturn { json: { ...it, work: w, fields: [...new Set([...it.fields, 'notes', 'tags', 'settings'])],\n  nutrition: { netCarbs: `${r1(net)} g`, limit: `${limit} g`, rating, source: 'recipe', note: lines.join('\\n') },\n  changes: [...it.changes, `nutrition: kept the recipe's own numbers - ${rating}`] } };\n"
+      },
+      "name": "Rate own numbers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// For each ingredient, find likely matches in the Canadian Nutrient File, then ask the AI\n// to pick the right one and estimate the weight in grams.\nconst MODEL = 'qwen3:8b';\nconst s = $('Settings').first().json;\nconst truthy = v => v === true || String(v).toLowerCase() === 'true';\nconst it = $json;\nconst r = it.work;\n// Food list from Health Canada: the first try, or the second try if the first didn't answer.\nlet cnf = $('Get CNF foods').all().map(i => i.json).filter(f => f && f.food_code);\nif (!cnf.length) { try { cnf = $('Get CNF foods (retry)').all().map(i => i.json).filter(f => f && f.food_code); } catch (e) { cnf = []; } }\nif (!cnf.length) {\n  return { json: { ready: false, it, reason: \"the nutrition database didn't answer (food list) - will try again tomorrow night\" } };\n}\n\nconst lineOf = i => {\n  const parsed = !!(i.food || i.unit); // Mealie has split this line into amount / unit / food\n  if (parsed) return String(i.display || [i.quantity || '', i.unit && i.unit.name, i.food && i.food.name, i.note].filter(Boolean).join(' ')).trim();\n  return String(i.note || i.originalText || i.display || '').trim();\n};\nconst lines = r.recipeIngredient.map(lineOf).filter(Boolean);\nconst sectionTitles = [...new Set(r.recipeIngredient.map(i => String(i.title || '').trim()).filter(Boolean))];\nif (!lines.length) {\n  return { json: { ready: false, it, reason: 'no ingredients' } };\n}\n\n// ---- Find candidate foods ----\nconst STOP = new Set(('cup cups c tbsp tbs tablespoon tablespoons tsp teaspoon teaspoons oz ounce ounces lb lbs pound pounds g gram grams kg ml l litre liter ' +\n  'quart pint can cans package packages pkg pack packet jar bottle box bag stick sticks pinch dash handful slice slices piece pieces clove cloves ' +\n  'large small medium whole half chopped diced minced sliced shredded grated crushed fresh freshly frozen softened melted divided cubed ' +\n  'beaten room temperature taste optional plus more about each finely roughly thinly cut into inch inches drained rinsed packed heaping level ' +\n  'and or of the for with to in a an at on your any such as like if desired serving garnish').split(' '));\nconst words = t => String(t || '').toLowerCase().replace(/\\([^)]*\\)/g, ' ').replace(/[^a-z\\s-]/g, ' ').replace(/-/g, ' ')\n  .split(/\\s+/).filter(w => w.length >= 3 && !STOP.has(w)).map(w => w.replace(/(ies)$/, 'y').replace(/(oes|ses|ches|shes)$/, m => m.slice(0, -2)).replace(/s$/, ''));\n\nconst foods = cnf;\nconst index = foods.map(f => {\n  const desc = String(f.food_description || '');\n  const first = new Set(words(desc.split(',')[0]));\n  return { code: f.food_code, desc, first, all: new Set(words(desc)) };\n});\n\nfunction candidates(line) {\n  const ws = [...new Set(words(line))];\n  if (!ws.length) return [];\n  return index.map(f => {\n    let hits = 0;\n    for (const w of ws) if (f.all.has(w)) hits++;\n    if (!hits) return null;\n    const firstBonus = ws.some(w => f.first.has(w)) ? 0.5 : 0;\n    const extra = Math.max(0, f.all.size - hits);\n    return { f, score: hits * 3 + firstBonus - extra * 0.25 };\n  }).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 10).map(x => ({ code: x.f.code, desc: x.f.desc }));\n}\n\n// ---- COMMON INGREDIENTS: matched by code (not the AI) to the usual database food, with weight per cup ----\n// want = words the database description must contain; avoid = words it must not contain.\nconst STAPLES = [\n  { re: /self[- ]?rising flour/, want: ['self', 'rising', 'flour'], perCup: 125 },\n  { re: /whole[- ]?wheat flour/, want: ['whole', 'wheat', 'flour'], perCup: 120 },\n  { re: /cake flour/, want: ['wheat', 'flour', 'cake'], perCup: 115 },\n  { re: /bread flour/, want: ['wheat', 'flour', 'bread'], perCup: 127 },\n  { re: /(all[- ]?purpose|plain|white)? ?flour/, not: /rice|almond|coconut|chickpea|besan|corn|oat|peanut|potato|tapioca|buckwheat|rye|soy|spelt|tortilla|for dusting|for rolling/, want: ['wheat', 'flour', 'all', 'purpose'], perCup: 125 },\n  { re: /pancake mix|pancake and waffle mix|bisquick|baking mix/, want: ['pancake', 'plain', 'dry', 'mix'], alt: ['pancake', 'dry', 'mix'], avoid: ['prepared', 'buckwheat', 'whole wheat'], perCup: 120 },\n  { re: /devil'?s food|chocolate cake mix/, want: ['cake', 'devil', 'food'], alt: ['cake', 'chocolate', 'dry', 'mix'], avoid: ['prepared'], perCup: 120 },\n  { re: /cake mix/, want: ['cake', 'yellow', 'dry', 'mix'], alt: ['cake', 'dry', 'mix'], avoid: ['prepared', 'angel'], perCup: 120 },\n  { re: /stuffing mix|stove ?top stuffing|box of stuffing/, want: ['bread', 'stuffing', 'dry', 'mix'], avoid: ['prepared'], perCup: 60 },\n  { re: /brownie mix/, want: ['brownie', 'dry', 'mix'], avoid: ['prepared'], perCup: 120 },\n  { re: /brown (cup )?sugar/, want: ['sugar', 'brown'], perCup: 220 },\n  { re: /coconut sugar/, want: ['sugar', 'granulated'], perCup: 200 },\n  { re: /(powdered|icing|confectioners'?) sugar/, want: ['sugar', 'powdered'], alt: ['sugar', 'icing'], perCup: 120 },\n  { re: /\\bsugar\\b/, not: /brown|powdered|icing|confectioner|coconut|maple|substitute|free/, want: ['sugar', 'granulated'], perCup: 200 },\n  { re: /\\bhoney\\b/, not: /honeydew|honey ?nut|graham|ham\\b|sausage/, want: ['sweet', 'honey'], alt: ['honey', 'strained'], alt2: ['honey'], avoid: ['sesame', 'roasted', 'mustard', 'butter', 'garlic'], perCup: 340 },\n  { re: /alfredo/, want: ['sauce', 'alfredo'], avoid: ['dehydrated', 'dry', 'mix', 'powder'], perCup: 245 },\n  { re: /tortilla chips?|nacho chips?|corn chips?/, want: ['tortilla', 'chip'], alt: ['snack', 'tortilla'], alt2: ['corn', 'chip'], perCup: 30 },\n  { re: /maple syrup/, want: ['syrup', 'maple'], avoid: ['blend', 'pancake'], perCup: 315 },\n  { re: /half[- ]and[- ]half|half ?& ?half|table cream|\\b10% cream/, want: ['cream', 'half'], perCup: 242 },\n  { re: /greek yog/, want: ['yogurt', 'greek', 'plain'], alt: ['yogourt', 'greek'], alt2: ['yogurt', 'plain'], alt3: ['yogourt', 'plain'], perCup: 245 },\n  { re: /\\byog(h)?o?urt\\b/, not: /frozen/, want: ['yogurt', 'plain'], alt: ['yogourt', 'plain'], alt2: ['yogurt'], alt3: ['yogourt'], avoid: ['soy', 'greek', 'fat free', 'frozen', 'drinkable', 'vanilla', 'fruit'], perCup: 245 },\n  { re: /\\bmayo(nnaise)?\\b/, want: ['mayonnaise'], avoid: ['light', 'fat', 'reduced', 'dressing', 'sandwich', 'burger', 'salad'], perCup: 220 },\n  { re: /cool ?whip|whipped topping/, want: ['dessert', 'topping', 'frozen'], alt: ['dessert', 'topping'], alt2: ['topping', 'whipped'], avoid: ['cream', 'pressurized'], perCup: 75 },\n  { re: /nutella|hazelnut spread|chocolate[- ]hazelnut/, want: ['hazelnut', 'spread'], perCup: 300 },\n  { re: /bread ?crumbs?|panko/, want: ['bread', 'crumb', 'dry'], alt: ['bread', 'crumb'], perCup: 108 },\n  { re: /oreos?\\b|chocolate sandwich cookies?|chocolate cookies?|chocolate wafers?/, want: ['cookie', 'chocolate', 'sandwich'], alt: ['cookie', 'chocolate', 'creme'], perCup: 100, each: 11 },\n  { re: /gingersnaps?/, want: ['cookie', 'gingersnap'], alt: ['cookie', 'ginger'], perCup: 100, each: 7 },\n  { re: /graham/, want: ['graham', 'cracker'], alt: ['graham'], perCup: 85 },\n  { re: /\\b(pasta|macaroni|spaghetti|linguine|fettuccine|penne|rotini|rigatoni|fusilli|lasagna noodles?|lasagne|egg noodles|noodles|bow ?ties?|orzo|corkscrew|ziti)\\b/, not: /(?<!un)cooked|sauce|salad|soup|rice noodle|ramen|taco/, want: ['pasta', 'dry', 'enriched'], alt: ['pasta', 'dry'], alt2: ['macaroni', 'dry'], avoid: ['corn', 'rice', 'whole', 'gluten', 'quinoa', 'vegetable', 'spinach', 'protein', 'fresh'], perCup: 105, each: 20 },\n  { re: /\\b7[- ]?up\\b|\\bsprite\\b|ginger ale|lemon[- ]lime soda/, want: ['carbonated', 'lemon', 'lime'], alt: ['soft', 'drink', 'lemon'], perCup: 245 },\n  { re: /blackberr/, want: ['blackberry', 'raw'], perCup: 144 }, { re: /blueberr/, want: ['blueberry', 'raw'], perCup: 148 },\n  { re: /raspberr/, want: ['raspberry', 'raw'], perCup: 123 }, { re: /strawberr/, not: /jam|jelly|syrup|sauce/, want: ['strawberry', 'raw'], perCup: 150 },\n  { re: /green beans?|string beans?|snap beans?|french[- ]style beans?|french[- ]cut beans?/, want: ['bean', 'snap', 'green'], alt: ['bean', 'green', 'raw'], avoid: ['yardlong', 'mature'], perCup: 110 },\n  { re: /reese'?s? (minis?|miniatures?|cups?|peanut butter cups?)|peanut butter cups?/, not: /chips?|pieces/, want: ['candy', 'reese'], alt: ['candy', 'peanut', 'butter', 'cup'], each: 9 },\n  { re: /tater tots?|potato puffs?/, want: ['potato', 'puff'], perCup: 0 },\n  { re: /\\bfries\\b|french fries/, want: ['potato', 'french', 'fried', 'frozen'], alt: ['potato', 'french', 'fried'], perCup: 0 },\n  { re: /buttermilk/, not: /powder|dry/, want: ['buttermilk', 'fluid'], alt: ['milk', 'buttermilk'], avoid: ['dry', 'powder'], perCup: 245 },\n  { re: /\\bmilk\\b/, not: /buttermilk|condensed|evaporated|almond|coconut|soy|oat|chocolate|powder/, want: ['milk', 'fluid', 'partly', 'skimmed'], avoid: ['dry', 'powder'], perCup: 245 },\n  { re: /(heavy|whipping|double) cream/, want: ['cream', 'whipping'], perCup: 240 },\n  { re: /sour cream/, want: ['cream', 'sour'], avoid: ['light', 'fat', 'dip'], perCup: 230 },\n  { re: /whipped cream/, not: /cool ?whip|topping/, want: ['cream', 'whipped'], avoid: ['topping', 'pressurized'], alt: ['cream', 'whipped'], perCup: 60 },\n  { re: /cream cheese/, want: ['cheese', 'cream'], avoid: ['fat', 'light', 'whipped'], perCup: 230 },\n  { re: /\\bbutter\\b/, not: /peanut|almond|apple|nut butter|buttermilk|cookie butter/, want: ['butter'], avoid: ['peanut', 'almond', 'apple', 'whipped', 'oil', 'cookie'], perCup: 227 },\n  { re: /olive oil/, want: ['oil', 'olive'], perCup: 216 },\n  { re: /(vegetable|canola|cooking) oil|\\boil\\b/, not: /olive|sesame|coconut|spray|in oil|packed|tomato|tuna|sardine|anchov|chili oil/, want: ['oil', 'canola'], perCup: 218 },\n  { re: /egg yolks?/, want: ['egg', 'yolk', 'raw'], avoid: ['dried', 'powder'], each: 17 },\n  { re: /egg whites?/, want: ['egg', 'white', 'raw'], avoid: ['dried', 'powder'], each: 33 },\n  { re: /\\beggs?\\b/, not: /yolk|white|wash|noodle|nog|plant/, want: ['egg', 'chicken', 'whole', 'raw'], avoid: ['dried', 'powder'], each: 50 },\n  { re: /\\brice\\b.*\\bcooked\\b|\\bcooked\\b.*\\brice\\b/, not: /flour|cauliflower|vinegar|krispie/, want: ['rice', 'white', 'cooked'], perCup: 160 },\n  { re: /\\brice\\b/, not: /flour|cauliflower|vinegar|krispie|wild|brown/, want: ['rice', 'white', 'raw'], perCup: 185 },\n  { re: /\\btomato(es)?\\b/, not: /sauce|paste|canned|crushed|cherry|grape|sun[- ]?dried|ketchup|juice|soup|salsa/, want: ['tomato', 'red', 'raw'], alt: ['tomato', 'raw'], avoid: ['green', 'cherry', 'sun'], perCup: 180, each: 120 },\n  { re: /(rolled|old[- ]fashioned|quick)? ?oats\\b/, want: ['oat', 'rolled'], perCup: 80 },\n  { re: /cocoa/, want: ['cocoa', 'powder', 'unsweetened'], perCup: 85 },\n  { re: /(semi[- ]?sweet|chocolate) chips?|chocolate chunks?/, not: /white|milk choc/, want: ['chocolate', 'semisweet'], perCup: 170 },\n  { re: /\\bchocolate\\b/, not: /white|milk chocolate|syrup|cake|cookie|pudding|sauce|spread|hazelnut|cocoa|frosting|chips?|chunks?|wafer|candy|bar\\b|ice cream|milk|drink|liqueur|frozen|sprinkles/, want: ['chocolate', 'semisweet'], perCup: 170 },\n  { re: /cheddar/, want: ['cheese', 'cheddar'], avoid: ['fat', 'light', 'processed', 'spread'], perCup: 113 },\n  { re: /mozzarella/, want: ['cheese', 'mozzarella'], avoid: ['fat free', 'nonfat', 'low fat'], perCup: 113 },\n  { re: /\\bcheese\\b/, not: /cream cheese|cottage|ricotta|parmesan|mozzarella|feta|goat|blue|swiss|brie|halloumi|vegan/, want: ['cheese', 'cheddar'], avoid: ['fat', 'light', 'processed', 'spread', 'souffle', 'sauce'], perCup: 113 },\n  { re: /parmesan/, want: ['cheese', 'parmesan'], perCup: 100 },\n];\n\n// Resolve each staple to a database food: all wanted words, none of the avoided ones, shortest description.\nconst plain = t => String(t || '').toLowerCase().replace(/[^a-z\\s-]/g, ' ').replace(/-/g, ' ').split(/\\s+/).filter(Boolean)\n  .map(w => w.replace(/(ies)$/, 'y').replace(/(oes)$/, 'o').replace(/(ches|shes|xes|sses)$/, m => m.slice(0, -2)).replace(/s$/, ''));\nconst foodWords = foods.map(f => ({ code: f.food_code, desc: String(f.food_description || ''), w: new Set(plain(f.food_description)) }));\n// A basic ingredient never resolves to a prepared dish (e.g. buttermilk -> \"Pancake, buttermilk\").\nconst DISHES = ['pancake', 'waffle', 'biscuit', 'muffin', 'cookie', 'pie', 'cake', 'dressing', 'sauce', 'soup', 'homemade', 'prepared', 'sandwich', 'dessert', 'pudding', 'bread', 'frosting', 'candy', 'candie', 'fast', 'burger', 'hamburger', 'cracker', 'sundae', 'dehydrated',\n  // a basic (non-meat) ingredient never resolves to a meat product\n  'sausage', 'pork', 'beef', 'ham', 'bacon']; // (not 'chicken' - eggs are \"Egg, chicken, ...\")\nfunction resolveStaple(st) {\n  for (const want of [st.want, st.alt, st.alt2, st.alt3].filter(Boolean)) {\n    const hit = foodWords.filter(f => want.every(w => f.w.has(w)) && !(st.avoid || []).some(a => plain(a).every(x => f.w.has(x)))\n        && !DISHES.some(d => !want.includes(d) && f.w.has(d)))\n      .sort((a, b) => a.desc.length - b.desc.length)[0];\n    if (hit) return hit;\n  }\n  return null;\n}\nfunction stapleFor(line) {\n  const l = line.toLowerCase().replace(/\\([^)]*\\)/g, ' ');\n  const st = STAPLES.find(s => s.re.test(l) && !(s.not && s.not.test(l)));\n  if (!st) return null;\n  const f = resolveStaple(st);\n  return f ? { code: f.code, desc: f.desc, perCup: st.perCup || 0, each: st.each || 0 } : null;\n}\n\n// Weight from the recipe's own amount, when it uses a unit: ounces/pounds/grams directly, cups/spoons via weight per cup.\nconst FR = { '½': 0.5, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 0.25, '¾': 0.75, '⅛': 0.125 };\nfunction num(t) {\n  t = t.trim().replace(/([0-9])([½⅓⅔¼¾⅛])/g, '$1 $2');\n  let total = 0;\n  for (const part of t.split(/\\s+/)) {\n    if (FR[part] != null) total += FR[part];\n    else if (/^\\d+\\/\\d+$/.test(part)) { const [a, b2] = part.split('/').map(Number); total += a / b2; }\n    else if (/^\\d+(\\.\\d+)?$/.test(part)) total += Number(part);\n  }\n  return total;\n}\nconst UNITS = [\n  [/^(cups?|c\\.?)$/i, 'ml', 240], [/^(?:(?:tablespoons?|tbsps?|tbs)\\.?)$/i, 'ml', 15], [/^T$/, 'ml', 15], [/^(?:(?:teaspoons?|tsps?)\\.?)$/i, 'ml', 5], [/^t$/, 'ml', 5],\n  [/^(ml|millilitres?|milliliters?)$/i, 'ml', 1], [/^(l|litres?|liters?)$/i, 'ml', 1000],\n  [/^(oz\\.?|ounces?)$/i, 'g', 28.35], [/^(lbs?\\.?|pounds?)$/i, 'g', 453.6], [/^(g|grams?)$/i, 'g', 1], [/^(kg|kilograms?)$/i, 'g', 1000],\n];\nfunction gramsFromText(line, perCup) {\n  const l = line.replace(/\\([^)]*\\)/g, ' ');\n  const QTY = '((?:\\\\d+\\\\s+)?(?:\\\\d+\\\\/\\\\d+|\\\\d+(?:\\\\.\\\\d+)?)?\\\\s*[½⅓⅔¼¾⅛]?)';\n  const re = new RegExp(`^\\\\s*(?:plus\\\\s+|and\\\\s+|\\\\+\\\\s*)?${QTY}\\\\s*(?:(?:-|–|to)\\\\s*${QTY})?\\\\s*([A-Za-z.]+)\\\\b`);\n  let rest = l, grams = 0, ml = 0, found = false;\n  for (let guard = 0; guard < 3; guard++) {\n    const m = rest.match(re);\n    if (!m || !m[1].trim()) break;\n    const unit = UNITS.find(u => u[0].test(m[3]));\n    if (!unit) break;\n    let q = num(m[1]);\n    if (m[2] && m[2].trim()) q = (q + num(m[2])) / 2; // \"2-3 cups\" -> 2.5\n    if (!q) break;\n    if (unit[1] === 'g') grams += q * unit[2]; else ml += q * unit[2];\n    found = true;\n    rest = rest.slice(m[0].length);\n  }\n  if (!found) {\n    // \"3 cans green beans\" with no size: a standard can is about 398 g (a condensed soup can about 284 g)\n    const cans = line.replace(/\\([^)]*\\)/g, ' ').match(/^\\s*(\\d+)\\s+(?:large |small |regular )?cans?\\b/i);\n    if (cans && !/\\(\\s*\\d/.test(line)) {\n      const size = /condensed|cream of/i.test(line) ? 284 : 398;\n      return Math.round(Number(cans[1]) * size * (/drained|rinsed/i.test(line) && !/undrained/i.test(line) ? 0.6 : 1));\n    }\n    const pk = line.match(/\\((\\d+(?:\\.\\d+)?)\\s*-?\\s*(oz\\.?|ounces?|lbs?\\.?|pounds?|g|grams?|kg)\\)/i);\n    if (pk) {\n      const unit = UNITS.find(u => u[0].test(pk[2]));\n      const lead = line.match(/^\\s*(\\d+)\\b/);\n      // Drained cans keep roughly 60% of the can's weight\n      const drained = /drained|rinsed/i.test(line) ? 0.6 : 1;\n      if (unit && unit[1] === 'g') return Math.round(Number(pk[1]) * unit[2] * (lead && !line.trim().startsWith('(') ? Number(lead[1]) : 1) * drained);\n    }\n    return null;\n  }\n  if (ml && !perCup) { lastMl = ml; return null; } // volume of an unknown ingredient: AI estimates, within sensible bounds\n  return Math.round(grams + ml * (perCup || 0) / 240);\n}\nlet lastMl = 0;\n\nconst sections = sectionTitles.map(t => plain(t.replace(/^(for the|ingredients for)\\s+/i, '').replace(/:$/, '')).filter(w => w.length >= 3 && !['ingredient', 'for', 'the', 'and'].includes(w)));\n// Typical weight per mL (cup = 240 mL) for foods that are much lighter than water. Used instead of the AI's guess\n// when a recipe gives cups or spoons of these (the AI tends to assume 240 g per cup for everything).\nconst DENSITY = [\n  [/spinach|lettuce|kale|arugula|greens|cabbage, shredded|baby leaves|basil leaves|cilantro|parsley|herbs/i, 0.13],\n  [/chips|crisps|crackers|cereal|popcorn|marshmallows?|croutons|rice krispies|corn flakes|puffed/i, 0.13],\n  [/mushrooms?/i, 0.3],\n  [/shredded (cooked )?chicken|cooked,? (shredded|cubed|diced) chicken|chicken, (cooked|shredded)/i, 0.55],\n  [/broccoli|cauliflower|onions?|peppers?|celery|carrots?|zucchini|squash|cucumber|tomato(es)? ,?chopped|green beans|apples?, sliced|sliced apples/i, 0.5],\n  [/\\bcorn\\b|\\bpeas\\b|mixed vegetables|edamame/i, 0.6],\n  [/nuts|almonds|pecans|walnuts|cashews|peanuts/i, 0.55],\n  [/coconut, (shredded|flaked)|shredded coconut|flaked coconut/i, 0.35],\n];\nconst items = lines.map((text, i) => {\n  const staple = stapleFor(text);\n  let cands = candidates(text);\n  if (staple) cands = [{ code: staple.code, desc: staple.desc }, ...cands.filter(c => c.code !== staple.code)].slice(0, 10);\n  lastMl = 0;\n  let grams = gramsFromText(text, staple ? staple.perCup : 0);\n  const ml = lastMl;\n  if (grams == null && ml > 0 && !staple) {\n    const d = DENSITY.find(x => x[0].test(text.replace(/\\([^)]*\\)/g, ' ')));\n    if (d) grams = Math.round(ml * d[1]);\n  }\n  if (grams == null && staple && staple.each) {\n    const m = text.replace(/\\([^)]*\\)/g, ' ').match(/^\\s*(\\d+(?:\\.\\d+)?|[½¼¾])(?:\\s*(?:-|to)\\s*(\\d+))?\\s+(?!cups?\\b|tbsp|tablespoons?|tsp|teaspoons?|oz\\b|ounces?|lbs?\\b|pounds?|g\\b|grams?|ml\\b|cans?\\b|packages?|bags?|boxes?|jars?|containers?)[a-z]/i);\n    if (m) { const a = m[1] in FR ? FR[m[1]] : Number(m[1]); grams = Math.round((m[2] ? (a + Number(m[2])) / 2 : a) * staple.each); }\n  }\n  // A line that names one of this recipe's own sections (e.g. \"6 brownie rounds\" when there's a \"Brownie Rounds\" section) is a component: skip it.\n  const coreWords = t => plain(t).filter(w => w.length >= 3 && !['cup', 'tbsp', 'tsp', 'recipe', 'batch', 'for', 'the', 'and', 'lot', 'piece'].includes(w));\n  const lw = coreWords(text.replace(/[\\d½¼¾⅓⅔⅛\\/]+/g, ' '));\n  const component = lw.length > 0 && sections.some(sw => sw.length && sw.every(w => lw.includes(w)) && lw.length <= sw.length + 1);\n  return { index: i, text, candidates: cands, staple, gramsByCode: grams, ml, component };\n});\n\n// Printed nutrition (from a cookbook) saved in the notes or description?\nconst notesText = [r.description || '', ...(r.notes || []).filter(n => !/nutrition \\(estimated\\)|source|estimated \\/ to check|related recipes/i.test(n.title || '')).map(n => `${n.title}: ${n.text}`)].join('\\n');\nconst hasPrinted = /carbohydrate|carbs?\\b[^\\n]{0,15}\\d|nutrition (facts|info|per)|per serving[^\\n]{0,40}(cal|kcal|g\\b)/i.test(notesText);\n\nconst schema = {\n  type: 'object',\n  properties: {\n    items: {\n      type: 'array',\n      items: {\n        type: 'object',\n        properties: { index: { type: 'integer' }, food_code: { type: 'integer' }, grams: { type: 'number' }, skip: { type: 'boolean' } },\n        required: ['index', 'food_code', 'grams', 'skip']\n      }\n    },\n    printed: {\n      type: 'object',\n      properties: {\n        found: { type: 'boolean' }, calories: { type: 'number' }, carbohydrate: { type: 'number' }, fibre: { type: 'number' },\n        sugar: { type: 'number' }, protein: { type: 'number' }, fat: { type: 'number' }, sodium: { type: 'number' }\n      },\n      required: ['found', 'calories', 'carbohydrate', 'fibre', 'sugar', 'protein', 'fat', 'sodium']\n    }\n  },\n  required: ['items', 'printed']\n};\n\nconst system = `You help calculate nutrition for family recipes using the Canadian Nutrient File.\n\nFor EACH ingredient line you get a numbered list of candidate foods from the database.\n- food_code: the code of the candidate that IS this ingredient. It must be the same food, not just something similar or used the same way (sugar is never a fruit; hazelnut spread is not jam; maple syrup is not chocolate syrup). Prefer plain, raw or basic forms unless the recipe says cooked, canned, etc. For mixes (pancake mix, cake mix), pick the DRY mix, not a prepared one. Use 0 if no candidate is the same food.\n- grams: the weight in grams of the amount used in the WHOLE recipe, as it goes into the recipe (dry mixes weighed dry). Typical weights: 1 cup flour 125, 1 cup sugar 200, 1 cup liquid 240, 1 cup shredded cheese 113, 1 large egg 50, 1 egg yolk 17, 1 egg white 33, 1 pita 60, 1 medium potato 170, 1 medium onion 110, 1 can (540 mL) beans drained 400. If no amount is given, estimate a typical amount for this recipe.\n- skip: true for things with no real nutritional effect (salt, pepper, small amounts of dried herbs and spices, water, ice, cooking spray, baking soda or powder, extracts, \"for greasing\"). ALSO true for a line that is a component made from other ingredients already listed in this recipe (for example \"chocolate ganache\", \"6 brownie rounds\", \"peanut butter mousse\", \"1 recipe pie crust\" when its ingredients are listed), so nothing is counted twice. Otherwise false.\nReturn one entry per ingredient line, using its index.\n\nprinted: only if the recipe text below includes printed nutrition facts, copy the PER SERVING values (calories, grams of carbohydrate, fibre, sugar, protein, fat, milligrams of sodium) and set found to true. Otherwise found is false and all numbers are 0.\n\nReturn only JSON matching the schema.`;\n\nconst user = `Recipe: ${r.name}\nServings: ${r.recipeServings || r.recipeYield || 'not stated'}\n\nIngredients and candidates:\n${items.map(it => `[${it.index}] ${it.text}\\n${it.candidates.length ? it.candidates.map(c => `   ${c.code}: ${c.desc}`).join('\\n') : '   (no candidates found)'}`).join('\\n')}\n${hasPrinted ? `\\nRecipe notes (may include printed nutrition facts):\\n${notesText}` : ''}`;\n\nconst think = truthy(s.useThinking);\nreturn {\n  json: {\n    ready: true,\n    it,\n    slug: r.slug,\n    name: r.name,\n    items,\n    hasPrinted,\n    body: {\n      model: MODEL,\n      stream: false,\n      think,\n      format: schema,\n      options: think\n        ? { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 6144 }\n        : { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 3000 },\n      messages: [{ role: 'system', content: system }, { role: 'user', content: user }]\n    }\n  }\n};\n"
+      },
+      "name": "Build AI request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Ready_for_AI_",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ready for AI?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 600000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5560,
+        250
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's picks. Only codes that were actually offered as candidates are accepted.\nconst src = $('Build AI request').first().json;\nlet p;\ntry {\n  p = JSON.parse($json.message.content);\n} catch (e) {\n  let why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n  return { json: { slug: src.slug, name: src.name, error: why } };\n}\nconst byIndex = {};\nfor (const x of (p.items || [])) if (x && Number.isInteger(x.index)) byIndex[x.index] = x;\n\nconst picks = src.items.map(it => {\n  const x = byIndex[it.index] || {};\n  // Common ingredients use the fixed database food; otherwise the AI's pick (only if it was offered).\n  let offered = it.staple ? { code: it.staple.code, desc: it.staple.desc } : it.candidates.find(c => c.code === x.food_code);\n  // Mixes, boxes, packets and dehydrated products go in dry: never use a \"prepared\" version, or a dehydrated one for a ready liquid\n  if (offered && !it.staple) {\n    const d = offered.desc.toLowerCase();\n    const isMix = /\\bmix\\b|\\bbox\\b|packet|package|envelope|\\bpkg\\b/i.test(it.text);\n    if (isMix && /prepared/.test(d) && !/unprepared/.test(d)) {\n      const dry = it.candidates.find(c => /dry|unprepared/i.test(c.desc) && !/(?<!un)prepared/i.test(c.desc) && c.desc.split(',')[0] === offered.desc.split(',')[0]);\n      if (dry) offered = dry;\n    }\n    if (!isMix && /dehydrated|dry mix|powder/.test(d) && /broth|stock|sauce|soup|gravy/i.test(it.text) && !/powder|granules|bouillon|dry|mix|packet/i.test(it.text)) {\n      const ready = it.candidates.find(c => !/dehydrated|dry mix|powder/i.test(c.desc) && c.desc.split(',')[0] === offered.desc.split(',')[0]);\n      offered = ready || null;\n    }\n  }\n  // Weight from the recipe's own units when possible; otherwise the AI's estimate.\n  let grams = it.gramsByCode != null && it.gramsByCode > 0 ? it.gramsByCode : (Number(x.grams) > 0 ? Number(x.grams) : 0);\n  // Safety net for cups/spoons of other foods: almost every food weighs between 0.4 and 1.4 g per mL.\n  if (!(it.gramsByCode > 0) && it.ml > 0 && grams > 0) grams = Math.min(Math.max(grams, it.ml * 0.4), it.ml * 1.4);\n  return {\n    text: it.text,\n    skip: !!x.skip || it.component,\n    food_code: offered ? offered.code : 0,\n    food: offered ? offered.desc : '',\n    grams,\n    how: `${it.staple ? 'common ingredient' : 'AI pick'}, ${it.gramsByCode ? 'weight from recipe units' : 'weight estimated by AI'}`,\n    component: !!it.component,\n    answered: !!byIndex[it.index]\n  };\n});\nconst pr = p.printed || {};\nconst printed = src.hasPrinted && pr.found && Number(pr.carbohydrate) > 0 ? pr : null;\nreturn { json: { slug: src.slug, name: src.name, picks, printed } };\n"
+      },
+      "name": "Read AI picks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5780,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Parsed_OK_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Parsed OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6000,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Second try for the nutrition AI, right away, in the other mode (without thinking -> with thinking, or the reverse).\nconst b = $('Build AI request').first().json;\nconst think = !b.body.think;\nreturn { json: { ...b, retry: true, firstError: $json.error || '', body: { ...b.body, think,\n  options: think ? { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 6144 }\n                 : { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 3000 } } } };\n"
+      },
+      "name": "Build AI request (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6120,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6240,
+        450
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's picks. Only codes that were actually offered as candidates are accepted.\nconst src = $('Build AI request (retry)').first().json;\nlet p;\ntry {\n  p = JSON.parse($json.message.content);\n} catch (e) {\n  let why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n  return { json: { slug: src.slug, name: src.name, error: why } };\n}\nconst byIndex = {};\nfor (const x of (p.items || [])) if (x && Number.isInteger(x.index)) byIndex[x.index] = x;\n\nconst picks = src.items.map(it => {\n  const x = byIndex[it.index] || {};\n  // Common ingredients use the fixed database food; otherwise the AI's pick (only if it was offered).\n  let offered = it.staple ? { code: it.staple.code, desc: it.staple.desc } : it.candidates.find(c => c.code === x.food_code);\n  // Mixes, boxes, packets and dehydrated products go in dry: never use a \"prepared\" version, or a dehydrated one for a ready liquid\n  if (offered && !it.staple) {\n    const d = offered.desc.toLowerCase();\n    const isMix = /\\bmix\\b|\\bbox\\b|packet|package|envelope|\\bpkg\\b/i.test(it.text);\n    if (isMix && /prepared/.test(d) && !/unprepared/.test(d)) {\n      const dry = it.candidates.find(c => /dry|unprepared/i.test(c.desc) && !/(?<!un)prepared/i.test(c.desc) && c.desc.split(',')[0] === offered.desc.split(',')[0]);\n      if (dry) offered = dry;\n    }\n    if (!isMix && /dehydrated|dry mix|powder/.test(d) && /broth|stock|sauce|soup|gravy/i.test(it.text) && !/powder|granules|bouillon|dry|mix|packet/i.test(it.text)) {\n      const ready = it.candidates.find(c => !/dehydrated|dry mix|powder/i.test(c.desc) && c.desc.split(',')[0] === offered.desc.split(',')[0]);\n      offered = ready || null;\n    }\n  }\n  // Weight from the recipe's own units when possible; otherwise the AI's estimate.\n  let grams = it.gramsByCode != null && it.gramsByCode > 0 ? it.gramsByCode : (Number(x.grams) > 0 ? Number(x.grams) : 0);\n  // Safety net for cups/spoons of other foods: almost every food weighs between 0.4 and 1.4 g per mL.\n  if (!(it.gramsByCode > 0) && it.ml > 0 && grams > 0) grams = Math.min(Math.max(grams, it.ml * 0.4), it.ml * 1.4);\n  return {\n    text: it.text,\n    skip: !!x.skip || it.component,\n    food_code: offered ? offered.code : 0,\n    food: offered ? offered.desc : '',\n    grams,\n    how: `${it.staple ? 'common ingredient' : 'AI pick'}, ${it.gramsByCode ? 'weight from recipe units' : 'weight estimated by AI'}`,\n    component: !!it.component,\n    answered: !!byIndex[it.index]\n  };\n});\nconst pr = p.printed || {};\nconst printed = src.hasPrinted && pr.found && Number(pr.carbohydrate) > 0 ? pr : null;\nreturn { json: { slug: src.slug, name: src.name, picks, printed } };\n"
+      },
+      "name": "Read AI picks (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6360,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Parsed_OK__retry__",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Parsed OK (retry)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6480,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per food to look up (each food only once). Always at least one item, so the run keeps going.\n// Lines the AI marked as negligible are only looked up when they're not obviously trivial (salt, water, spices...).\nconst NEGLIGIBLE = /\\b(pepper|peppercorns?|cloves?|seasoning|spices?|herbs?|mustard|bou?ill?on|bullion|matcha|chil(?:i|e|ie)s?|jalape[nñ]os?|cumin|paprika|oregano|basil|thyme|rosemary|sage|parsley|cilantro|dill|cinnamon|nutmeg|allspice|ginger|turmeric|curry powder|garlic powder|onion powder|red pepper flakes|cayenne|vanilla|food colou?ring|extract|zest)\\b/i;\nconst TRIVIAL = /\\b(water|ice|salt|cooking spray|spray|for greasing|greasing|baking soda|baking powder|cream of tartar|yeast|gelatin|wafer paper|rice paper|toothpicks?|skewers?|foil|parchment)\\b|to taste|as needed/i;\nconst codes = [...new Set($json.picks\n  .filter(p => p.food_code > 0 && p.grams > 0 && !(p.skip && (NEGLIGIBLE.test(p.text) || TRIVIAL.test(p.text))))\n  .map(p => p.food_code))];\nreturn (codes.length ? codes : [0]).map((food_code, i) => ({ json: i === 0 ? { food_code, ai: $json } : { food_code } }));\n"
+      },
+      "name": "Foods to look up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://food-nutrition.canada.ca/api/canadian-nutrient-file/nutrientamount/?lang=en&id={{ $json.food_code }}&type=json",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 250
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Get nutrients",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6440,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Foods the database didn't answer for (busy or timed out) get a second, slower try.\nconst asked = $('Foods to look up').all().map(i => i.json.food_code).filter(c => c > 0);\nconst got = new Set($input.all().map(i => i.json).filter(n => n && n.food_code && n.nutrient_name_id).map(n => n.food_code));\nconst missing = asked.filter(c => !got.has(c));\nreturn (missing.length ? missing : [0]).map(food_code => ({ json: { food_code } }));\n"
+      },
+      "name": "Missing lookups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://food-nutrition.canada.ca/api/canadian-nutrient-file/nutrientamount/?lang=en&id={{ $json.food_code }}&type=json",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "name": "Get nutrients (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6880,
+        200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Add it all up, per serving, and prepare the Mealie update.\nconst BASE = 'http://your-server:9925';\n\n// LIMITS (grams of net carbs per serving) by meal-type tag. If a recipe has a meal tag AND a snack tag, the meal limit is used.\nconst MEAL_TAGS = ['Breakfast', 'Lunch', 'Dinner', 'Soup & Stew', 'Salad'];\nconst SNACK_TAGS = ['Side Dish', 'Dessert', 'Appetizer/Snack', 'Drink', 'Bread & Baking', 'Sauce/Gravy/Dressing'];\nconst MEAL_LIMIT = 45, SNACK_LIMIT = 15;\n// Recipes with no meal-type tag at all get the snack limit (the safer choice).\n\nconst NUTRIENTS = { 208: 'kcal', 205: 'carbs', 291: 'fibre', 269: 'sugar', 203: 'protein', 204: 'fat', 606: 'satfat', 601: 'chol', 307: 'sodium' };\n\nconst ai = $('Foods to look up').first().json.ai; // the AI picks (first or second try)\nconst it = $('Build AI request').first().json.it;\nconst recipe = it.work;\n\n// Nutrient values per 100 g, by food code (first try plus the retry for anything that didn't answer).\nconst per100 = {};\nfor (const i of [...$('Get nutrients').all(), ...$input.all()]) {\n  const n = i.json;\n  if (!n || !n.food_code || !(n.nutrient_name_id in NUTRIENTS)) continue;\n  (per100[n.food_code] = per100[n.food_code] || {})[NUTRIENTS[n.nutrient_name_id]] = Number(n.nutrient_value) || 0;\n}\n\nconst total = { kcal: 0, carbs: 0, fibre: 0, sugar: 0, protein: 0, fat: 0, satfat: 0, chol: 0, sodium: 0 };\nconst counted = [], unmatched = [], extras = [], skipped = [];\n// Toppings and optional extras (\"for serving\", \"optional\"...) are never counted - the amount is up to you. They're listed separately.\nconst EXTRA = /for serving|to serve|optional|garnish|topping|if desired/i;\nconst components = [], noCarb = [], lookupFailed = [];\nconst NEGLIGIBLE = /\\b(pepper|peppercorns?|cloves?|seasoning|spices?|herbs?|mustard|bou?ill?on|bullion|matcha|chil(?:i|e|ie)s?|jalape[nñ]os?|cumin|paprika|oregano|basil|thyme|rosemary|sage|parsley|cilantro|dill|cinnamon|nutmeg|allspice|ginger|turmeric|curry powder|garlic powder|onion powder|red pepper flakes|cayenne|vanilla|food colou?ring|extract|zest)\\b/i;\nconst NOT_NEGLIGIBLE = /bell peppers?|sweet peppers?|stuffed|roasted red peppers?|\\b\\d+\\s*(cups?)\\b.*(parsley|cilantro|basil)/i;\nconst TRIVIAL = /\\b(water|ice|salt|cooking spray|spray|for greasing|greasing|baking soda|baking powder|cream of tartar|yeast|gelatin|wafer paper|rice paper|toothpicks?|skewers?|foil|parchment)\\b|to taste|as needed/i;\nconst NO_CARB = /\\b(chicken|beef|steak|roast|pork|turkey|lamb|veal|ham|bacon|fish|salmon|tuna|cod|tilapia|shrimp|prawns?)\\b/i;\nconst HAS_CARB = /breaded|nuggets?|tenders|meatballs?|sauce|soup|gravy|stuffing|glazed|honey|sweet|teriyaki|bbq|barbecue|marinated|seasoned|patties|broth|stock|bouillon/i;\nfor (const p of ai.picks) {\n  if (p.component) { components.push(p.text); continue; }\n  // \"1 cup cheddar, plus more for topping\" still counts the cup - only the extra is left out.\n  if (EXTRA.test(p.text.replace(/,?\\s*(plus|and) (more|extra)\\b.*$/i, ''))) { extras.push(p.text); continue; }\n  const v = per100[p.food_code];\n  if (p.skip) {\n    // Only accept the AI's \"negligible\" for things that really are (seasonings, water, leavening...);\n    // a real ingredient it skipped (e.g. a can of beans) is counted if it has a match, otherwise it blocks the rating.\n    if (NEGLIGIBLE.test(p.text) || TRIVIAL.test(p.text) || !p.food_code && /^\\s*(a\\s+)?(pinch|dash|sprinkle|drop)/i.test(p.text)) { skipped.push(p.text); continue; }\n    if (p.food_code && p.grams && !v) { lookupFailed.push(p.text); continue; }\n    if (!(p.food_code && p.grams && v)) { unmatched.push(p.text); continue; }\n  }\n  if (p.food_code && p.grams && !v) { lookupFailed.push(p.text); continue; }\n  if (!p.skip && (!p.food_code || !p.grams || !v)) {\n    // Seasonings and plain meat that didn't match don't change the carbs - they don't block a rating.\n    if (NEGLIGIBLE.test(p.text) && !NOT_NEGLIGIBLE.test(p.text)) { skipped.push(p.text); continue; }\n    if (NO_CARB.test(p.text) && !HAS_CARB.test(p.text)) { noCarb.push(p.text); continue; }\n    unmatched.push(p.text); continue;\n  }\n  for (const k of Object.keys(total)) total[k] += (v[k] || 0) * p.grams / 100;\n  counted.push(`${p.text} → ${p.food} (${Math.round(p.grams)} g${p.how && p.how.includes('estimated') ? ', weight estimated' : ''}): ${Math.round((v.carbs || 0) * p.grams / 100)} g carbs, ${Math.round((v.fibre || 0) * p.grams / 100)} g fibre`);\n}\n\n// Servings\nconst servings = Number(recipe.recipeServings) || Number((String(recipe.recipeYield || '').match(/\\d+(\\.\\d+)?/) || [])[0]) || 0;\nconst servingsEstimated = (recipe.tags || []).some(t => t.name === 'Servings Estimated');\n\n// Per serving: printed cookbook values win if present, otherwise the calculation.\nlet ps, source;\nif (ai.printed) {\n  const x = ai.printed;\n  ps = { kcal: x.calories, carbs: x.carbohydrate, fibre: x.fibre, sugar: x.sugar, protein: x.protein, fat: x.fat, satfat: null, chol: null, sodium: x.sodium };\n  source = 'printed';\n} else if (servings > 0) {\n  ps = Object.fromEntries(Object.entries(total).map(([k, v]) => [k, v / servings]));\n  source = 'calculated';\n}\n\nconst tagNames = (recipe.tags || []).map(t => t.name);\nconst isMeal = tagNames.some(t => MEAL_TAGS.includes(t));\nconst isSnack = tagNames.some(t => SNACK_TAGS.includes(t));\nconst limit = isMeal ? MEAL_LIMIT : SNACK_LIMIT;\nconst limitWhy = isMeal ? 'meal' : (isSnack ? 'side, dessert or snack' : 'no meal-type tag, so the snack limit');\n\nlet net = null, rating;\nif (!ps) rating = 'Not rated: the number of servings is unknown';\nelse {\n  net = Math.max(0, (ps.carbs || 0) - (ps.fibre || 0));\n  if (source === 'calculated' && !counted.length) rating = 'Not rated: no ingredients could be counted';\n  else if (source === 'calculated' && lookupFailed.length) rating = `Not rated: the nutrition database didn't answer for ${lookupFailed.length} ingredient(s) - run again later`;\n  else if (source === 'calculated' && unmatched.length) rating = `Not rated: ${unmatched.length} ingredient(s) could not be matched, so the real number may be higher`;\n  else if (net <= limit) rating = `Diabetic-friendly (${limit} g limit for a ${limitWhy})`;\n  else rating = `Over the ${limit} g limit for a ${limitWhy}`;\n}\nconst friendly = rating.startsWith('Diabetic-friendly');\n\n// ---- Mealie update ----\nconst r1 = x => x == null ? null : String(Math.round(x * 10) / 10);\nconst r0 = x => x == null ? null : String(Math.round(x));\nconst nutrition = ps ? {\n  calories: r0(ps.kcal), carbohydrateContent: r1(ps.carbs), fiberContent: r1(ps.fibre), sugarContent: r1(ps.sugar),\n  proteinContent: r1(ps.protein), fatContent: r1(ps.fat), saturatedFatContent: r1(ps.satfat), cholesterolContent: r0(ps.chol), sodiumContent: r0(ps.sodium)\n} : null;\n\nconst lines = [];\nif (ps) {\n  lines.push(`Per serving${servings ? ` (recipe makes ${servings}${servingsEstimated ? ', servings estimated' : ''})` : ''}: NET CARBS ${r1(net)} g (carbs ${r1(ps.carbs)} g − fibre ${r1(ps.fibre)} g).`);\n}\nlines.push(rating + '.');\nlines.push(source === 'printed' ? 'Values from the printed nutrition facts in this recipe.' : 'Values calculated from the Canadian Nutrient File (Health Canada); ingredient weights estimated by AI. A guide, not exact.');\nif (source !== 'printed') {\n  if (counted.length) lines.push('', 'Counted:', ...counted.map(c => `- ${c}`));\n  if (lookupFailed.length) lines.push('', 'Database did not answer (not counted, will be retried):', ...lookupFailed.map(c => `- ${c}`));\n  if (unmatched.length) lines.push('', 'Could not match (not counted):', ...unmatched.map(c => `- ${c}`));\n  if (extras.length) lines.push('', 'Toppings / optional extras not counted (add them if you use them):', ...extras.map(c => `- ${c}`));\n  if (components.length) lines.push('', 'Not counted twice (made from ingredients listed above):', ...components.map(c => `- ${c}`));\n  if (noCarb.length) lines.push('', 'Plain meat or fish, no carbs (not matched in the database):', ...noCarb.map(c => `- ${c}`));\n  if (skipped.length) lines.push('', 'Skipped (negligible):', ...skipped.map(c => `- ${c}`));\n}\nconst note = { title: 'Nutrition (estimated)', text: lines.join('\\n') };\nconst notes = (recipe.notes || []).filter(n => n.title !== 'Nutrition (estimated)');\nconst at = notes.findIndex(n => n.title === 'Source');\nnotes.splice(at >= 0 ? at : notes.length, 0, note);\n\nconst tagList = $('Get tag list').first().json.items || [];\nconst df = tagList.find(t => t.name === 'Diabetic-friendly');\nlet tags = (recipe.tags || []).filter(t => t.name !== 'Diabetic-friendly').map(t => ({ id: t.id, name: t.name, slug: t.slug }));\nif (friendly && df) tags.push({ id: df.id, name: df.name, slug: df.slug });\n\nconst w = { ...recipe, notes, tags, settings: { ...(recipe.settings || {}), showNutrition: true } };\nconst fields = new Set([...it.fields, 'notes', 'tags', 'settings']);\n// Our numbers replace all of the old ones (an old value we don't calculate, like trans fat, would no longer fit).\nconst BLANK = Object.fromEntries(Object.keys(recipe.nutrition || {}).filter(k => /Content$|^calories$/.test(k)).map(k => [k, null]));\nif (nutrition) { w.nutrition = { ...BLANK, ...nutrition }; fields.add('nutrition'); }\nelse if (it.plan.changed) { w.nutrition = BLANK; fields.add('nutrition'); }\nreturn {\n  json: {\n    ...it, work: w, fields: [...fields],\n    nutrition: { netCarbs: net == null ? '' : `${r1(net)} g`, limit: `${limit} g`, rating, source: source || 'none', unmatched: [...lookupFailed, ...unmatched].join(' | '), note: note.text },\n    changes: [...it.changes, `nutrition calculated: ${rating}`]\n  }\n};\n"
+      },
+      "name": "Calculate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Nutrition couldn't be worked out this time. Everything else still gets saved; nutrition is tried again tomorrow night.\nconst b = $('Build AI request').first().json;\nconst it = b.it;\n// (only if the second try was for THIS recipe - n8n keeps the last recipe's data in nodes that didn't run this time)\nlet first = ''; try { const rb = $('Build AI request (retry)').first().json; if (rb.slug === b.slug && $json.slug === b.slug && $json.error) first = rb.firstError || ''; } catch (e) {}\nconst second = $json.error || $json.reason || b.reason || 'unknown';\nconst why = String(first && first !== second ? `first try: ${first}; second try: ${second}` : second).replace(/ - will try again tomorrow night$/, '');\nreturn { json: { ...it, pending: [...it.pending, 'nutrition'], warnings: [...it.warnings, `Nutrition not done (${why}) - will try again tomorrow night`] } };\n"
+      },
+      "name": "Nutrition not done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6660,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Ingredient fingerprint (shared) ----\n// The ingredient lines plus the number of servings, with the ≈ conversions taken out, boiled down to a short code.\n// If it changes, the ingredients (or servings) were edited.\nconst FP_STRIP = /\\s*\\(≈ [^)]*\\)/g;\nconst fpLine = i => {\n  const parsed = !!(i.food || i.unit);\n  const t = parsed ? String(i.display || [i.quantity || '', i.unit && i.unit.name, i.food && i.food.name, i.note].filter(Boolean).join(' ')) : String(i.note || i.originalText || i.display || '');\n  return t.replace(FP_STRIP, '').toLowerCase().replace(/\\s+/g, ' ').trim();\n};\nconst servingsOf = r => Number(r.recipeServings) || Number((String(r.recipeYield || '').match(/\\d+(\\.\\d+)?/) || [])[0]) || 0;\nfunction fingerprint(r) {\n  const s = (r.recipeIngredient || []).map(fpLine).filter(Boolean).join('\\n') + '|' + servingsOf(r);\n  let h = 0x811c9dc5; // FNV-1a\n  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }\n  return h.toString(16).padStart(8, '0') + '-' + s.length;\n}\n\n// ---- Put together the Mealie update for this recipe ----\nconst it = $json;\nif (it.idle) return { json: { idle: true, save: false } };\nconst w = { ...it.work };\nconst extras = { ...(w.extras || {}) };\n// The fingerprint is only updated once nutrition is done, so anything unfinished is picked up again tomorrow night.\nif (!it.pending.includes('nutrition')) extras.nightly_fp = fingerprint(w);\n// A one-off mark for this save, so a slow save can be recognised later and never sent twice at once.\nextras.nightly_save = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;\nconst fields = new Set([...it.fields, 'extras']);\nconst payload = {};\nfor (const f of fields) payload[f] = f === 'extras' ? extras : w[f];\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst what = it.plan.isNew ? 'new recipe' : it.plan.changed ? 'ingredients or servings changed' : it.plan.retry ? 'nutrition retry' : 'tags retry';\nreturn { json: {\n  save: !preview, preview, slug: it.slug, name: it.name, what, changes: it.changes, warnings: it.warnings,\n  nutrition: it.nutrition || null,\n  addedNote: ((w.notes || []).find(n => n.title === 'Added automatically') || {}).text || '',\n  payload\n} };\n"
+      },
+      "name": "Prepare save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Save_",
+              "leftValue": "={{ $json.save === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        7540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      },
+      "name": "Save to Mealie",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7760,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Save_failed_",
+              "leftValue": "={{ !!$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        7880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "name": "Wait 30 seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        8000,
+        100
+      ],
+      "webhookId": "7c1f1d5e-nightly-wait-save"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $('Prepare save').first().json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Check if saved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8060,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mealie didn't answer the save in time - but it may have finished it anyway. Sending the save again while\n// the first one is still running can duplicate the ingredient list, so check first.\nconst mark = $('Prepare save').first().json.payload.extras.nightly_save;\nconst r = $json;\nif (r && r.slug && r.extras && r.extras.nightly_save === mark) return { json: { landed: true } };\nif (!r || r.error || !r.slug) return { json: { landed: false, error: 'Mealie was too slow to answer, even when checking afterwards - nothing sent again, so it will be tried tomorrow night' } };\nreturn { json: { landed: false, tryAgain: true } };\n"
+      },
+      "name": "Did first save land?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8160,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Save_again_",
+              "leftValue": "={{ $json.tryAgain === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save again?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        8260,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $('Prepare save').first().json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Prepare save').first().json.payload) }}"
+      },
+      "name": "Save to Mealie (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8360,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One result line per recipe (after saving, or straight from \"Save?\" in preview mode / when there was nothing to do).\nconst p = $('Prepare save').first().json;\nif (p.idle) return { json: { status: 'idle' } };\nconst err = p.save && $json.error;\nconst n = p.nutrition;\nreturn { json: {\n  status: err ? 'failed' : (p.preview ? 'preview' : 'saved'),\n  recipe: p.name, why: p.what,\n  done: p.changes.join('; '),\n  ...(n ? { netCarbs: n.netCarbs, rating: n.rating } : {}),\n  ...(n && n.unmatched ? { notMatched: n.unmatched } : {}),\n  ...(p.warnings.length ? { warnings: p.warnings.join(' | ') } : {}),\n  ...(err ? { reason: typeof err === 'string' ? err : (err.message || JSON.stringify(err)) } : {}),\n  link: `http://your-server:9925/g/home/r/${p.slug}`,\n  ...(p.preview && p.addedNote ? { addedNote: p.addedNote } : {}),\n  ...(p.preview && n ? { nutritionNote: n.note } : {})\n} };\n"
+      },
+      "name": "Record result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Send this run's result to \"Recipe system alerts\": it checks in with Uptime Kuma, and posts to Discord if\n// anything below went wrong. Previews send nothing.\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst items = $input.all().map(i => i.json);\nconst problems = [];\nfor (const r of items) {\n  if (r.FAILED) problems.push(`${r.FAILED}: could not be saved - ${r.reason}`);\n  else if (r.warnings) problems.push(`${r.recipe}: ${r.warnings} (tried again tomorrow night)`);\n}\nlet unreadable = 0, loadError = '';\ntry { const w = $('Find work').all().map(i => i.json).find(x => !x.baseline) || {}; unreadable = w.unreadable || 0; loadError = w.loadError || ''; } catch (e) {}\nif (unreadable) problems.push(`${unreadable} recipe(s) could not be loaded from Mealie even on a second try${loadError ? ` (Mealie said: ${String(loadError).slice(0, 150)})` : ''}`);\ntry { const fp = $('Fingerprints saved').first().json; if (fp.failed) problems.push(`${fp.failed} fingerprint(s) could not be saved (Mealie busy; tried again tomorrow night)`); } catch (e) {}\nreturn { json: { send: !preview, workflow: 'Nightly recipe care', summary: (items[0] || {}).summary || '', problems } };\n"
+      },
+      "name": "Alert summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3580,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Send_alert_",
+              "leftValue": "={{ $json.send === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Send alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.alertUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $json.workflow, summary: $json.summary, problems: $json.problems }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Send to alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4020,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start (manual)": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get CNF foods",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get CNF foods": {
+      "main": [
+        [
+          {
+            "node": "Check food list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check food list": {
+      "main": [
+        [
+          {
+            "node": "Food list OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Food list OK?": {
+      "main": [
+        [
+          {
+            "node": "Get tag list",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 1 minute",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 1 minute": {
+      "main": [
+        [
+          {
+            "node": "Get CNF foods (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get CNF foods (retry)": {
+      "main": [
+        [
+          {
+            "node": "Get tag list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get tag list": {
+      "main": [
+        [
+          {
+            "node": "Get all recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get all recipes": {
+      "main": [
+        [
+          {
+            "node": "List recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List recipes": {
+      "main": [
+        [
+          {
+            "node": "Get full recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get full recipes": {
+      "main": [
+        [
+          {
+            "node": "Failed loads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failed loads": {
+      "main": [
+        [
+          {
+            "node": "Any failed loads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any failed loads?": {
+      "main": [
+        [
+          {
+            "node": "Wait before reloading",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find work",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before reloading": {
+      "main": [
+        [
+          {
+            "node": "Get full recipes (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get full recipes (retry)": {
+      "main": [
+        [
+          {
+            "node": "Find work",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find work": {
+      "main": [
+        [
+          {
+            "node": "Existing recipe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Existing recipe?": {
+      "main": [
+        [
+          {
+            "node": "Record fingerprint?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record fingerprint?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Fingerprints",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Loop Over Fingerprints": {
+      "main": [
+        [
+          {
+            "node": "Fingerprints saved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save fingerprint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save fingerprint": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Fingerprints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Recipes": {
+      "main": [
+        [
+          {
+            "node": "Final report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tags?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tags?": {
+      "main": [
+        [
+          {
+            "node": "Build tag request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Convert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build tag request": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (tags)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (tags)": {
+      "main": [
+        [
+          {
+            "node": "Read tags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read tags": {
+      "main": [
+        [
+          {
+            "node": "Try tags again?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try tags again?": {
+      "main": [
+        [
+          {
+            "node": "Build tag request (no thinking)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Convert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build tag request (no thinking)": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (tags, no thinking)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (tags, no thinking)": {
+      "main": [
+        [
+          {
+            "node": "Read tags (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read tags (retry)": {
+      "main": [
+        [
+          {
+            "node": "Convert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert?": {
+      "main": [
+        [
+          {
+            "node": "Convert units",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nutrition?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert units": {
+      "main": [
+        [
+          {
+            "node": "Nutrition?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nutrition?": {
+      "main": [
+        [
+          {
+            "node": "Own numbers?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Own numbers?": {
+      "main": [
+        [
+          {
+            "node": "Rate own numbers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build AI request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rate own numbers": {
+      "main": [
+        [
+          {
+            "node": "Prepare save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build AI request": {
+      "main": [
+        [
+          {
+            "node": "Ready for AI?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready for AI?": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nutrition not done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama": {
+      "main": [
+        [
+          {
+            "node": "Read AI picks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read AI picks": {
+      "main": [
+        [
+          {
+            "node": "Parsed OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsed OK?": {
+      "main": [
+        [
+          {
+            "node": "Foods to look up",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build AI request (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build AI request (retry)": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (retry)": {
+      "main": [
+        [
+          {
+            "node": "Read AI picks (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read AI picks (retry)": {
+      "main": [
+        [
+          {
+            "node": "Parsed OK (retry)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsed OK (retry)?": {
+      "main": [
+        [
+          {
+            "node": "Foods to look up",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nutrition not done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Foods to look up": {
+      "main": [
+        [
+          {
+            "node": "Get nutrients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get nutrients": {
+      "main": [
+        [
+          {
+            "node": "Missing lookups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Missing lookups": {
+      "main": [
+        [
+          {
+            "node": "Get nutrients (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get nutrients (retry)": {
+      "main": [
+        [
+          {
+            "node": "Calculate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate": {
+      "main": [
+        [
+          {
+            "node": "Prepare save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nutrition not done": {
+      "main": [
+        [
+          {
+            "node": "Prepare save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare save": {
+      "main": [
+        [
+          {
+            "node": "Save?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save?": {
+      "main": [
+        [
+          {
+            "node": "Save to Mealie",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Mealie": {
+      "main": [
+        [
+          {
+            "node": "Save failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save failed?": {
+      "main": [
+        [
+          {
+            "node": "Wait 30 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30 seconds": {
+      "main": [
+        [
+          {
+            "node": "Check if saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check if saved": {
+      "main": [
+        [
+          {
+            "node": "Did first save land?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did first save land?": {
+      "main": [
+        [
+          {
+            "node": "Save again?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save again?": {
+      "main": [
+        [
+          {
+            "node": "Save to Mealie (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Mealie (retry)": {
+      "main": [
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record result": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final report": {
+      "main": [
+        [
+          {
+            "node": "Alert summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert summary": {
+      "main": [
+        [
+          {
+            "node": "Send alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send alert?": {
+      "main": [
+        [
+          {
+            "node": "Send to alerts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "pinData": {}
+}

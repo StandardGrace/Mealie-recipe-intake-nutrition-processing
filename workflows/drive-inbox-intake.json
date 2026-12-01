@@ -1,0 +1,4024 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "width": 640,
+        "height": 420,
+        "content": "## Drive Inbox intake\nRuns every night at 2:00 (set in **Every night**), an hour before **Nightly recipe care**, which then adds tags, servings, conversions and nutrition to the new recipes.\n\nReads every file in **INTAKE-Mealie**: Google Docs, PDFs (saved web pages or scans), photos and Word files. Scans and photos are read by the vision model (**visionModel** in Settings; OCR in Stirling PDF is the fallback) and tagged **Needs Review**. Files with several recipes are split, with cross-links. Files with one recipe get a photo: a saved web page's main picture (tagged **Photo: Online**), or the food photo cut out of a scan (tagged **Photo: Scan**). Scans get the photo search in previews too: open **Cut out photo** in the execution to see the cut-out.\n\nAfter import the file moves to **Mealie Imported** (or is renamed \"✓ Imported – ...\" if Drive won't let it move). A file that fails stays in the Inbox and is tried again the next night; nothing half-made is left in Mealie.\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = read the files and show the recipes found; save nothing, move nothing. Turn it OFF before publishing.\n- **stirlingApiKey**: only needed if your Stirling PDF asks for a login.\n- **visionModel**: the Ollama model that reads scans. Leave it empty to use OCR only."
+      },
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 2
+            }
+          ]
+        }
+      },
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Start (manual)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "previewOnly",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "s2",
+              "name": "inboxFolderId",
+              "value": "YOUR_INBOX_FOLDER_ID",
+              "type": "string"
+            },
+            {
+              "id": "s3",
+              "name": "importedFolderId",
+              "value": "YOUR_IMPORTED_FOLDER_ID",
+              "type": "string"
+            },
+            {
+              "id": "s4",
+              "name": "stirlingUrl",
+              "value": "http://your-server:8888",
+              "type": "string"
+            },
+            {
+              "id": "s5",
+              "name": "stirlingApiKey",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "s6",
+              "name": "visionModel",
+              "value": "qwen3-vl:8b-instruct",
+              "type": "string"
+            },
+            {
+              "id": "s_alert",
+              "name": "alertUrl",
+              "value": "http://localhost:5678/webhook/recipe-alerts",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/organizers/tags?perPage=-1",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get tag list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/recipes?perPage=-1",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get all recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "searchMethod": "query",
+        "queryString": "='{{ $('Settings').first().json.inboxFolderId }}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false",
+        "returnAll": true,
+        "filter": {},
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType"
+          ]
+        }
+      },
+      "name": "List Inbox files",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        880,
+        0
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which files in the Inbox to work on.\nconst s = $('Settings').first().json;\nconst files = $input.all().map(i => i.json).filter(f => f && f.id && f.mimeType !== 'application/vnd.google-apps.folder');\n// Files already turned into recipes (their link is saved on the recipe) are never imported twice,\n// even if moving them out of the Inbox failed.\nconst done = new Set();\nfor (const r of ($('Get all recipes').first().json.items || [])) {\n  for (const m of String(r.orgURL || '').matchAll(/[-\\w]{25,}/g)) done.add(m[0]);\n}\nconst kindOf = mt => {\n  if (mt === 'application/vnd.google-apps.document') return 'doc';\n  if (mt === 'application/pdf') return 'pdf';\n  if (/^image\\//.test(mt)) return 'image';\n  if (/wordprocessingml|msword|opendocument\\.text|rtf|text\\/plain/.test(mt)) return 'office';\n  return '';\n};\nconst todo = [], skipped = [];\nfor (const f of files) {\n  const kind = kindOf(f.mimeType);\n  if (done.has(f.id)) { if (/^✓ Imported/.test(f.name)) continue; skipped.push({ file: f.name, why: 'already imported earlier, but still in the Inbox (it could not be moved) - you can remove it' }); continue; }\n  if (!kind) { skipped.push({ file: f.name, why: `file type not supported (${f.mimeType})` }); continue; }\n  todo.push({ fileId: f.id, name: f.name, mimeType: f.mimeType, kind });\n}\nif (!todo.length) return [{ json: { idle: true, skipped } }];\nreturn todo.map((t, i) => ({ json: { ...t, ...(i === 0 ? { skipped } : {}) } }));\n"
+      },
+      "name": "Choose files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Files",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Has_file_",
+              "leftValue": "={{ $json.idle !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Has file?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Google_Doc_",
+              "leftValue": "={{ $json.kind === 'doc' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Google Doc?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Loop Over Files').first().json.fileId }}",
+          "mode": "id"
+        },
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "text/plain"
+            }
+          }
+        }
+      },
+      "name": "Download as text",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        50
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "options": {}
+      },
+      "name": "Read Doc text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        50
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Text of a Google Doc.\nconst f = $('Loop Over Files').first().json;\nconst text = typeof $json.data === 'string' ? $json.data : '';\nreturn { json: { fileId: f.fileId, name: f.name, kind: f.kind, text, scanned: false, ...(text.trim() ? {} : { readError: 'Could not download or read the document text' }) } };\n"
+      },
+      "name": "Doc text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        50
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Loop Over Files').first().json.fileId }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "name": "Download file",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        350
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Photo_file_",
+              "leftValue": "={{ $('Loop Over Files').first().json.kind === 'image' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Photo file?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/convert/img/pdf",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "fitOption",
+              "value": "fitDocumentToImage"
+            },
+            {
+              "name": "colorType",
+              "value": "color"
+            },
+            {
+              "name": "autoRotate",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Photo to PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        250
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Word_or_text_file_",
+              "leftValue": "={{ $('Loop Over Files').first().json.kind === 'office' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Word or text file?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/convert/file/pdf",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Word to PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The file as a PDF (downloaded as one, or converted from a photo or Word file), ready to be read.\nconst f = $('Loop Over Files').first().json;\nconst b = $input.first().binary;\nconst err = $input.first().json && $input.first().json.error;\nif (!b || !b.data || err) {\n  return { json: { fileId: f.fileId, name: f.name, kind: f.kind, readError: `Could not ${f.kind === 'pdf' ? 'download' : 'convert'} the file${err ? ': ' + (err.message || JSON.stringify(err)) : ''}` } };\n}\nreturn { json: { fileId: f.fileId, name: f.name, kind: f.kind }, binary: { data: b.data } };\n"
+      },
+      "name": "PDF ready",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/convert/pdf/text",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "outputFormat",
+              "value": "txt"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "PDF to text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        350
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Did the PDF have real text in it? If not (a scan or a photo), it goes through OCR.\nconst f = $('PDF ready').first().json;\nconst text = typeof $json.data === 'string' ? $json.data : '';\nconst letters = (text.match(/[A-Za-zÀ-ÿ]/g) || []).length;\nconst needsOcr = !f.readError && (f.kind === 'image' || letters < 60);\nconst out = { json: { fileId: f.fileId, name: f.name, kind: f.kind, text: needsOcr ? '' : text, scanned: false, needsOcr,\n  ...(f.readError ? { readError: f.readError } : (!needsOcr && $json.error ? { readError: 'Stirling PDF could not read the text' } : {})) } };\nconst b = $('PDF ready').first().binary;\nif (needsOcr && b) out.binary = b;\nreturn out;\n"
+      },
+      "name": "Check text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Needs_OCR_",
+              "leftValue": "={{ $json.needsOcr === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Needs OCR?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        350
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Use_vision_model_",
+              "leftValue": "={{ String($('Settings').first().json.visionModel || '').trim() !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Use vision model?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/convert/pdf/img",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "imageFormat",
+              "value": "jpg"
+            },
+            {
+              "name": "singleOrMultiple",
+              "value": "multiple"
+            },
+            {
+              "name": "colorType",
+              "value": "color"
+            },
+            {
+              "name": "dpi",
+              "value": "200"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Pages to images",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Zipped_",
+              "leftValue": "={{ /zip|octet-stream/i.test(($binary.data || {}).mimeType || '') || /\\.zip$/i.test(($binary.data || {}).fileName || '') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Zipped?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "decompress",
+        "binaryPropertyName": "data",
+        "outputPrefix": "page_"
+      },
+      "name": "Unzip pages",
+      "type": "n8n-nodes-base.compression",
+      "typeVersion": 1.1,
+      "position": [
+        4400,
+        250
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One request per page for the vision model, which reads the page image itself (much better than OCR on\n// fractions, columns and layout). Pages come from Stirling PDF as images at 200 dpi, which keeps each page\n// to a few thousand tokens.\nconst s = $('Settings').first().json;\nconst pages = [], seen = [];\nconst inErr = ($input.first() && $input.first().json && $input.first().json.error) || null;\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const b = items[i].binary || {};\n  for (const key of Object.keys(b)) {\n    seen.push(`${key}: ${b[key].mimeType || '?'} ${b[key].fileName || ''}`.trim());\n    if (!/^image\\//.test(b[key].mimeType || '') && !/\\.(jpe?g|png)$/i.test(b[key].fileName || '')) continue;\n    let buf;\n    try { buf = await this.helpers.getBinaryDataBuffer(i, key); } catch (e) { continue; }\n    pages.push({ name: String(b[key].fileName || key), b64: buf.toString('base64') });\n  }\n}\npages.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));\nif (!pages.length) {\n  const why = inErr ? `Stirling PDF error: ${inErr.message || JSON.stringify(inErr)}` : (seen.length ? `no page images among: ${seen.join('; ')}` : 'Stirling PDF sent back nothing');\n  return [{ json: { noPages: true, why } }];\n}\nconst prompt = `Transcribe this cookbook page exactly as printed, as plain text.\n- Keep every amount and fraction exactly as printed (½ stays ½, 1¼ stays 1¼). Never drop or change a number.\n- Keep each recipe's title, servings, ingredients and steps together and in order, even when the page is laid out in columns.\n- Include notes, nutrition information and times printed with a recipe.\n- Leave out page numbers and the book's running headers.`;\n// The request goes out as a file, not through an n8n expression: expressions can't carry an image this big\n// (the request arrived empty when we tried).\nconst out = [];\nfor (let k = 0; k < pages.length; k++) {\n  const body = { model: s.visionModel, stream: false,\n    options: { temperature: 0.2, top_p: 0.8, top_k: 20, num_ctx: 16384, num_predict: 6000 },\n    messages: [{ role: 'user', content: prompt, images: [pages[k].b64] }] };\n  const request = await this.helpers.prepareBinaryData(Buffer.from(JSON.stringify(body)), `page-${k + 1}.json`, 'application/json');\n  out.push({ json: { page: k + 1, pages: pages.length }, binary: { request } });\n}\nreturn out;\n"
+      },
+      "name": "Page images",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Got_pages_",
+              "leftValue": "={{ $json.noPages !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Got pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "request",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          },
+          "timeout": 1200000
+        }
+      },
+      "name": "Ask vision model",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4840,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Put the pages back together. If any page failed or was cut off, the whole file falls back to OCR instead.\nconst f = $('Check text').first().json;\nconst rs = $input.all().map(i => i.json);\nconst problems = [];\nconst texts = rs.map((r, k) => {\n  if (!r || r.noPages) { problems.push(`the pages could not be turned into images (${(r && r.why) || 'unknown'})`); return ''; }\n  if (r.error) { problems.push(`page ${k + 1}: ${r.error.message || JSON.stringify(r.error)}`); return ''; }\n  if (r.done_reason === 'length') { problems.push(`page ${k + 1}: the answer was cut off`); return ''; }\n  const t = String((r.message && r.message.content) || '').trim();\n  if ((t.match(/[A-Za-zÀ-ÿ]/g) || []).length < 50) problems.push(`page ${k + 1}: almost no text read`);\n  return t;\n});\nconst out = { json: { fileId: f.fileId, name: f.name, kind: f.kind, scanned: true } };\nif (problems.length) {\n  out.json.visionOk = false; out.json.visionProblem = problems.join('; ');\n  const b = $('Check text').first().binary;\n  if (b) out.binary = b; // the PDF, for the OCR fallback\n} else {\n  out.json.visionOk = true; out.json.readBy = 'vision model'; out.json.text = texts.join('\\n\\n');\n}\nreturn out;\n"
+      },
+      "name": "Join pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Vision_read_it_",
+              "leftValue": "={{ $json.visionOk === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Vision read it?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/misc/ocr-pdf",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "languages",
+              "value": "eng"
+            },
+            {
+              "name": "ocrType",
+              "value": "force-ocr"
+            },
+            {
+              "name": "ocrRenderType",
+              "value": "hocr"
+            },
+            {
+              "name": "deskew",
+              "value": "true"
+            },
+            {
+              "name": "sidecar",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 600000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "OCR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3740,
+        600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/convert/pdf/text",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "outputFormat",
+              "value": "txt"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "OCR to text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Text read by OCR from a scan or photo.\nconst f = $('Check text').first().json;\n// (OCR is the fallback when the vision model is switched off or couldn't read the pages)\nlet visionProblem = ''; try { const j = $('Join pages').first().json; if (j.fileId === f.fileId) visionProblem = j.visionProblem || ''; } catch (e) {}\nconst text = typeof $json.data === 'string' ? $json.data : '';\nconst letters = (text.match(/[A-Za-zÀ-ÿ]/g) || []).length;\nreturn { json: { fileId: f.fileId, name: f.name, kind: f.kind, text, scanned: true, readBy: 'OCR', ...(visionProblem ? { visionProblem } : {}),\n  ...(letters < 50 ? { readError: $json.error ? 'OCR failed in Stirling PDF' : 'OCR found almost no text in the scan' } : {}) } };\n"
+      },
+      "name": "OCR text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Does this file hold one recipe or several?\n// A quick check first (headings and title). The AI is only asked when the file looks like it might hold several.\nconst MODEL = 'qwen3:8b';\nconst src = $json;\nconst text = typeof src.text === 'string' ? src.text : '';\nconst base = { fileId: src.fileId, docName: src.name, kind: src.kind, scanned: !!src.scanned, readBy: src.readBy || '', visionProblem: src.visionProblem || '' };\nconst ONE = [{ name: '', title_in_document: '', kind: 'standalone', base_recipe: '' }];\n\nif (src.readError || !text.trim()) {\n  return { json: { ...base, askAI: false, docText: '', readError: src.readError || 'Could not read any text from the file', recipes: [] } };\n}\n\nconst lines = text.split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);\nconst ingredientHeadings = lines.filter(l => /^\\W*(base\\s+)?ingredients?\\b.{0,25}$/i.test(l)).length;\nconst directionHeadings = lines.filter(l => /^\\W*(directions|instructions|preparation|method)\\b.{0,25}$/i.test(l)).length;\nconst titleHint = /\\bways\\b|\\brecipes\\b|^\\s*\\d+\\s+[a-z]/i.test(src.name || '');\n// Cookbook pages often have no \"Ingredients\" headings, but each recipe has its own servings line, nutrition or times.\nconst count = re => lines.filter(l => re.test(l)).length;\nconst servingLines = count(/^\\W*(serves|servings|makes|yield)\\b/i);\nconst nutritionLines = count(/nutrition(al)? (data|facts|information|info)|per serving/i);\nconst timeLines = count(/^\\W*(preparation|prep|cooking|cook|total) time\\b/i);\n// Scans and photos (often a whole cookbook page, sometimes two recipes) are always checked by the AI.\nconst maybeSeveral = src.scanned || ingredientHeadings >= 2 || directionHeadings >= 2 || servingLines >= 2 || nutritionLines >= 2 || timeLines >= 2 || titleHint;\n\nif (!maybeSeveral) {\n  return { json: { ...base, askAI: false, docText: text, recipes: ONE, checkedBy: 'headings' } };\n}\n\nconst schema = {\n  type: 'object',\n  properties: {\n    recipes: {\n      type: 'array',\n      items: {\n        type: 'object',\n        properties: {\n          name: { type: 'string' },\n          title_in_document: { type: 'string' },\n          kind: { type: 'string', enum: ['standalone', 'variation'] },\n          base_recipe: { type: 'string' }\n        },\n        required: ['name', 'title_in_document', 'kind', 'base_recipe']\n      }\n    }\n  },\n  required: ['recipes']\n};\n\nconst system = `You read recipe documents (saved web pages, scanned cookbook pages, notes) and decide how many separate recipes each one contains.\n\nONE RECIPE (return exactly one entry):\n- A single dish, even if each of its parts has its own ingredients and directions: a sauce, glaze, frosting, ganache, mousse, crust, layers, filling, dough, dip, dressing or topping made for it or served with it.\n- If the document has steps that put the parts together (for example \"To Assemble\"), or its title names one dish and the sections are parts of it, it is ONE recipe.\n- A single dish with alternative methods (for example \"stovetop or microwave\", \"oven or slow cooker\").\n- Photo captions, tips, serving suggestions, nutrition info, ads, comments and website menus are NOT recipes.\n\nSEVERAL RECIPES (one entry each):\n- Different dishes collected in one document (for example \"6 Desserts\", \"Pancakes From Around The World\").\n- \"X Ways\" documents where each version or flavour is its own dish. Each version is one entry.\n- Two different recipes for the same dish (for example two cloud bread recipes). Each is one entry.\n- A basic recipe that is a full dish people eat on its own (for example plain cauliflower rice) AND is used by another recipe in the document: both are entries. Sauces, dips, frostings, doughs and layers never count as a dish on their own.\n\nFIELDS\n- name: the dish name in title case. For a version of an \"X Ways\" document use \"Base – Version\", for example \"Pita Chips – Cinnamon Sugar\". Every name must be different: two recipes for the same dish get names that say how they differ (for example \"Cloud Bread – Italian Herb\"), never a number.\n- title_in_document: the recipe's own heading exactly as it appears in the document text, so it can be found again. Copy it character for character. Never use a section heading like \"Ingredients\" or a credit line; if the recipe has no heading of its own, use \"\".\n- kind: \"variation\" if this version relies on shared ingredients or steps written once elsewhere in the document; otherwise \"standalone\".\n- base_recipe: for a variation, the heading of the shared part exactly as written (or \"\" if the shared part is at the top with no heading). For standalone, \"\".\n\nReturn only JSON matching the schema.`;\n\nconst user = `File name: ${src.name}\n\nDocument text:\n${text}`;\n\nreturn {\n  json: {\n    ...base,\n    askAI: true,\n    docText: text,\n    headings: { ingredientHeadings, directionHeadings, servingLines, nutritionLines, timeLines, scanned: !!src.scanned, titleHint },\n    body: {\n      model: MODEL,\n      stream: false,\n      think: true,\n      format: schema,\n      // Qwen's recommended thinking-mode settings. Very long Docs get a bigger context window.\n      options: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: text.length > 16000 ? 12288 : 8192, num_predict: 4096 },\n      messages: [\n        { role: 'system', content: system },\n        { role: 'user', content: user }\n      ]\n    }\n  }\n};\n"
+      },
+      "name": "Plan recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Several_recipes_possible_",
+              "leftValue": "={{ $json.askAI === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Several recipes possible?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5940,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama (plan)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6160,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's list of recipes in this file.\nconst plan = { ...$('Plan recipes').first().json };\ndelete plan.body;\nconst ONE = [{ name: '', title_in_document: '', kind: 'standalone', base_recipe: '' }];\n\nlet p = null;\nlet why = '';\ntry {\n  p = JSON.parse($json.message.content);\n} catch (e) {\n  why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n}\n\nlet recipes = (p && Array.isArray(p.recipes)) ? p.recipes.filter(r => r && String(r.name || '').trim()) : [];\nif (!recipes.length) {\n  // Couldn't tell: import the Doc as one recipe (like before) and flag it for review.\n  return { json: { ...plan, checkedBy: 'AI (failed)', listError: why || 'The AI returned no recipes', needsReview: true, recipes: ONE } };\n}\n\n// Safety rule: if the names only differ by cooking method (\"– Microwave\", \"– Stove-Top\"), it's ONE recipe.\nconst METHOD_WORDS = /\\b(microwave|stove\\s*-?\\s*top|stovetop|oven|slow\\s*cooker|crock\\s*-?\\s*pot|instant\\s*pot|pressure\\s*cooker|air\\s*fryer|method|version|for the)\\b/gi;\nconst core = n => String(n || '').replace(METHOD_WORDS, ' ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();\nif (recipes.length > 1 && core(recipes[0].name) && recipes.every(r => core(r.name) === core(recipes[0].name))) {\n  return { json: { ...plan, checkedBy: 'AI (alternative methods kept as one recipe)', aiFound: [core(recipes[0].name).replace(/\\b\\w/g, c => c.toUpperCase())], recipes: ONE } };\n}\n\n// Make sure every name is different.\nconst seen = new Set();\nrecipes = recipes.map(r => {\n  let name = String(r.name).trim();\n  let n = 2;\n  while (seen.has(name.toLowerCase())) name = `${String(r.name).trim()} (${n++})`;\n  seen.add(name.toLowerCase());\n  return {\n    name,\n    title_in_document: String(r.title_in_document || '').trim(),\n    kind: r.kind === 'variation' ? 'variation' : 'standalone',\n    base_recipe: String(r.base_recipe || '').trim()\n  };\n});\n\n// \"X Ways\" Docs: every name must say what the dish is. \"Vanilla Bean\" from \"Banana Ice Cream 4 Ways\"\n// becomes \"Banana Ice Cream – Vanilla Bean\"; \"Spicy Pita Chips\" already says it and stays as is.\nconst docTitle = String(plan.docName || '');\nif (/\\bways\\b/i.test(docTitle)) {\n  const base = docTitle\n    .replace(/[\"“”]/g, '')\n    .replace(/\\b(\\d+|two|three|four|five|six|seven|eight)\\s+ways\\b/ig, '')\n    .replace(/^[\\s\\-–:]+|[\\s\\-–:]+$/g, '')\n    .replace(/\\s{2,}/g, ' ').trim();\n  const last = (base.split(' ').pop() || '').toLowerCase();\n  const stem = last.endsWith('oes') ? last.slice(0, -2) : last.replace(/s$/, '');\n  if (base && stem.length >= 3) {\n    recipes = recipes.map(r => r.name.toLowerCase().includes(stem) ? r : { ...r, name: `${base} – ${r.name}` });\n  }\n}\n\nreturn {\n  json: {\n    ...plan,\n    checkedBy: 'AI',\n    aiFound: recipes.map(r => r.name),\n    recipes: recipes.length === 1 ? ONE : recipes\n  }\n};\n"
+      },
+      "name": "Read recipe list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6380,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One job per recipe. For files holding several recipes, each job gets only its own part of the text\n// (plus the shared base part for \"X Ways\" versions), so the AI isn't confused by the other recipes.\n\nconst BASE = 'http://your-server:9925';\n// Hidden characters (zero-width spaces, soft hyphens) can hide inside copied headings, so they're removed first.\n// Accents are dropped too (Mealie treats \"Crêpes\" and \"Crepes\" as the same name).\nconst norm = s => String(s || '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').replace(/[\\u00AD\\u200B-\\u200D\\u2060\\uFEFF]/g, '').toLowerCase().replace(/[“”\"'‘’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();\nconst GENERIC = /^(ingredients?|directions|instructions|preparation|method|steps|notes?|recipe notes|filling|frosting|dough|topping|for later use)$/;\n\n// Returns { i: line number or -1, exact: true if the whole line matched }.\nfunction findLine(lines, title) {\n  const t = norm(title);\n  if (!t || GENERIC.test(t)) return { i: -1 };\n  const exact = [];\n  for (let i = 0; i < lines.length; i++) if (norm(lines[i]) === t) exact.push(i);\n  if (exact.length === 1) return { i: exact[0], exact: true };\n  // A heading repeated right below itself (a photo caption) still counts - use the first one.\n  if (exact.length > 1 && exact[exact.length - 1] - exact[0] <= 3) return { i: exact[0], exact: true };\n  if (exact.length > 1) return { i: -1 }; // a line that repeats across the Doc (like a credit line) can't mark a recipe\n  for (let i = 0; i < lines.length; i++) {\n    const raw = lines[i].replace(/[*#_\\\\]/g, '').trim();\n    const l = norm(raw);\n    // Loose match on heading-like lines only - not ingredient lines such as \"1 recipe cauliflower rice\".\n    if (!l || l.length > t.length + 25 || /^[\\d½¼¾⅓⅔⅛]/.test(raw) || /[.,:;]$/.test(raw)) continue;\n    if (l.includes(t) || (t.includes(l) && l.length >= t.length * 0.6)) return { i, exact: false };\n  }\n  return { i: -1 };\n}\nconst INGREDIENT_HEADING = /^\\W*(base\\s+)?ingredients?\\b.{0,25}$/i;\n\n// Names already in Mealie, to spot clashes.\nconst existingByName = {};\nfor (const r of ($('Get all recipes').first().json.items || [])) existingByName[norm(r.name)] = r;\nconst usedInRun = {};\n\nconst jobs = [];\nconst planned = $input.all().map(i => i.json).filter(d => d && d.fileId);\nif (!planned.length) return [{ json: { idle: true } }];\nfor (const d of planned) {\n  const meta = {\n    fileId: d.fileId, docName: d.docName, kind: d.kind, scanned: !!d.scanned, readBy: d.readBy || '', visionProblem: d.visionProblem || '',\n    checkedBy: d.checkedBy || '', aiFound: d.aiFound || [], listError: d.listError || '', needsReview: !!d.needsReview\n  };\n  if (d.readError) {\n    jobs.push({ json: { ...meta, jobIndex: 0, jobCount: 1, target: null, siblings: [], text: '', textScope: '', failedEarly: d.readError } });\n    continue;\n  }\n  const all = d.recipes || [];\n  if (all.length <= 1) {\n    jobs.push({ json: { ...meta, jobIndex: 0, jobCount: 1, target: null, siblings: [], text: d.docText, textScope: 'whole document' } });\n    continue;\n  }\n\n  // Find where each recipe starts: by its heading, or failing that by its name.\n  const lines = d.docText.split(/\\r?\\n/);\n  // Best match first: exact heading, exact name, loose heading, loose name.\n  const locate = r => {\n    const byTitle = findLine(lines, r.title_in_document);\n    const byName = findLine(lines, r.name);\n    const options = [\n      byTitle.exact && { i: byTitle.i, q: 4 }, byName.exact && { i: byName.i, q: 3 },\n      byTitle.i >= 0 && { i: byTitle.i, q: 2 }, byName.i >= 0 && { i: byName.i, q: 1 }\n    ].filter(Boolean);\n    return options[0] || { i: -1, q: 0 };\n  };\n  const hits = all.map(locate);\n  // If two recipes claim the same line, the better match keeps it (a tie means neither is reliable).\n  let starts = hits.map((h, idx) => {\n    if (h.i < 0) return -1;\n    const rivals = hits.filter((o, j) => j !== idx && o.i === h.i);\n    if (!rivals.length) return h.i;\n    return rivals.every(o => o.q < h.q) ? h.i : -1;\n  });\n  // A first recipe with no heading of its own (it starts right at the top of the Doc) begins on line 0.\n  if (starts[0] === -1 && starts.slice(1).some(s => s > 0)) starts[0] = 0;\n  const found = starts.filter(s => s >= 0);\n  const firstStart = found.length ? Math.min(...found) : lines.length;\n  const endAfter = s => { const later = found.filter(x => x > s); return later.length ? Math.min(...later) : lines.length; };\n  const section = s => lines.slice(s, endAfter(s)).join('\\n').trim();\n  const intro = lines.slice(0, firstStart).join('\\n').trim();\n\n  const kept = all;\n  const n = kept.length;\n  let k = 0;\n\n  all.forEach((orig, idx) => {\n    let r = orig;\n    let text = d.docText;\n    let textScope = 'whole document';\n    const s = starts[idx];\n    // Scans keep the whole text: OCR often puts a recipe's ingredients above its own title (columns read out of order),\n    // so cutting the text at the headings would lose them. The AI is told which recipe to take instead.\n    if (s >= 0 && !d.scanned) {\n      const own = section(s);\n      // A \"version\" that has its own full ingredient list doesn't need the base recipe's text.\n      if (r.kind === 'variation' && own.split('\\n').some(l => INGREDIENT_HEADING.test(l.replace(/[*#_]/g, '').trim()))) r = { ...r, kind: 'standalone', base_recipe: '' };\n      const parts = [];\n      if (r.kind === 'variation') {\n        // Shared base: the intro at the top, plus the base section if it has its own heading.\n        if (intro) parts.push(intro);\n        if (r.base_recipe) {\n          const sib = all.findIndex(x => norm(x.title_in_document) === norm(r.base_recipe) || norm(x.name) === norm(r.base_recipe));\n          const b = sib >= 0 ? starts[sib] : findLine(lines, r.base_recipe).i;\n          if (b >= 0 && b >= firstStart && b !== s) parts.push(section(b));\n        }\n      }\n      parts.push(own);\n      // Only use the cut-down text if it looks like a real recipe part.\n      if (own.split('\\n').filter(l => l.trim()).length >= (r.kind === 'variation' ? 1 : 3)) {\n        text = parts.join('\\n\\n').trim();\n        textScope = r.kind === 'variation' ? 'own section + shared base' : 'own section';\n      }\n    }\n\n    // Name clash with a recipe already in Mealie, or with another Doc in this run?\n    let nameClash = null;\n    const key = norm(r.name);\n    if (existingByName[key]) {\n      const e = existingByName[key];\n      nameClash = { with: 'Mealie', name: e.name, link: `${BASE}/g/home/r/${e.slug}`, source: e.orgURL || '' };\n    } else if (usedInRun[key] && usedInRun[key] !== d.fileId) {\n      nameClash = { with: 'this run', name: r.name };\n    }\n    if (!usedInRun[key]) usedInRun[key] = d.fileId;\n\n    // Tell the AI which recipe to take by the heading actually found in the text (or its name if none was found).\n    const foundHeading = s >= 0 ? lines[s].replace(/[*#_\\\\]/g, '').trim() : '';\n    const heading = foundHeading && !GENERIC.test(norm(foundHeading)) ? foundHeading : r.name;\n    jobs.push({ json: { ...meta, jobIndex: k++, jobCount: n, target: { ...r, title_in_document: heading }, siblings: kept.map(x => x.name), text, textScope, headingUsed: r.title_in_document, nameClash } });\n  });\n}\nreturn jobs;\n"
+      },
+      "name": "Make jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Recipes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1760,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Has_recipe_",
+              "leftValue": "={{ $json.idle !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Has recipe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the AI request for ONE recipe (a whole file, or one recipe out of a file that holds several).\n// Only the recipe itself is read here; tags, servings estimates, nutrition and conversions are added by the nightly workflow.\nconst MODEL = 'qwen3:8b';\nconst job = { ...$json };\nconst text = job.text || '';\ndelete job.text;\nif (job.idle) return { json: { ready: false, idle: true } };\nif (job.failedEarly || !text.trim()) {\n  return { json: { ready: false, ...job, error: job.failedEarly || 'Could not read any text from the file' } };\n}\nconst schema = {\n  type: 'object',\n  properties: {\n    name: { type: 'string' },\n    description: { type: 'string' },\n    servings: { type: 'number' },\n    prep_time: { type: 'string' },\n    cook_time: { type: 'string' },\n    ingredients: { type: 'array', items: { type: 'object', properties: { section: { type: 'string' }, text: { type: 'string' } }, required: ['section', 'text'] } },\n    instructions: { type: 'array', items: { type: 'string' } },\n    notes: { type: 'string' }\n  },\n  required: ['name', 'description', 'servings', 'prep_time', 'cook_time', 'ingredients', 'instructions', 'notes']\n};\nconst system = `You convert recipe documents into structured data. The text may come from a saved web page (with menus, ads,\ncomments and other clutter around the recipe) or from a scanned cookbook page read by OCR (with odd line breaks or misread characters).\n\nCOPYING\n- Copy ingredients and instructions faithfully. Never invent ingredients, never change amounts or units.\n- Ignore everything that is not part of the recipe: website menus, ads, comments, \"jump to recipe\", ratings, author bios, other recipes.\n- Where OCR clearly misread a character (for example \"1/2 cup fiour\" or \"350°P\"), write the obvious correct word.\n- Copy every amount exactly, including the whole number in front of a fraction: \"1½ cups\" stays \"1½ cups\", never \"1/2 cup\".\n  OCR often reads ½ as \"%\", \"Y2\" or \"Vz\" and ¼ as \"Y4\": \"1% cups\" means \"1½ cups\". Never drop or change a number.\n- ingredients: one entry per ingredient line, text as written. If the recipe has a sub-section (for example a separate glaze or sauce), put that sub-section name in \"section\"; otherwise \"\".\n- instructions: one entry per step, in order, without bullet symbols or step numbers.\n- name: the recipe title in normal title case.\n- description: one short, plain sentence describing the dish.\n- notes: any tips or notes that belong to the recipe, otherwise \"\". If nutrition information is printed with the recipe (calories, carbohydrates, fibre...), copy it into the notes exactly, with the serving size it refers to.\n\nSERVINGS AND TIMES\n- servings: only if the text says how many it serves or makes; otherwise 0.\n- prep_time and cook_time: copy if stated (for example \"15 minutes\"), otherwise \"\".\n\nReturn only JSON matching the schema.`;\nlet task = '';\nif (job.target) {\n  const t = job.target;\n  task = (job.jobCount > 1\n      ? `\\n\\nTASK: This document contains ${job.jobCount} separate recipes (${job.siblings.join('; ')}). Extract ONLY the recipe \"${t.title_in_document || t.name}\" and ignore the others.`\n      : `\\n\\nTASK: Extract ONLY the recipe \"${t.title_in_document || t.name}\" and ignore anything else in the text.`) +\n    (t.kind === 'variation'\n      ? ` It is one version of a shared base recipe${t.base_recipe ? ` (\"${t.base_recipe}\")` : ''}: where this version lists its own ingredients and amounts, use those (not the base recipe's); take from the base only what this version relies on (for example steps it says to follow), so the recipe is complete on its own.`\n      : '') +\n    (job.nameClash\n      ? ` A different recipe is already called \"${job.nameClash.name}\", so give this one a more descriptive name that tells it apart (for example by its main ingredient or style), not a number.`\n      : ` Name it exactly \"${t.name}\".`);\n}\nconst user = `File name: ${job.docName}\n\n${job.textScope === 'whole document' ? 'Document text' : 'Text (the part of the document for this recipe)'}:\n${text}${task}`;\nreturn { json: { ready: true, job, docText: text, body: {\n  model: MODEL, stream: false, think: true, format: schema,\n  options: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: text.length > 16000 ? 12288 : 8192, num_predict: 6144 },\n  messages: [{ role: 'system', content: system }, { role: 'user', content: user }]\n} } };\n"
+      },
+      "name": "Build extraction request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Ready_",
+              "leftValue": "={{ $json.ready === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        -250
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's answer for this recipe.\nconst SRC = 'Build extraction request';\nconst RETRY = false;\nconst src = $(SRC).first().json;\nconst job = src.job;\nlet p;\ntry { p = JSON.parse($json.message.content); if (!p || !Array.isArray(p.ingredients)) throw new Error('no ingredients'); }\ncatch (e) {\n  let why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n  if (RETRY) why = `with thinking: ${src.firstError}; without thinking: ${why}`;\n  return { json: { ...job, error: why } };\n}\nconst text = src.docText || '';\nfunction chooseName() {\n  if (!job.target) return p.name;\n  if (!job.nameClash) return job.target.name;\n  const aiName = String(p.name || '').trim();\n  return aiName && aiName.toLowerCase() !== job.nameClash.name.toLowerCase() ? aiName : job.target.name;\n}\n// Servings only count if the text itself gives a number (\"Serves 6\", \"Makes 24\"...); otherwise the nightly run estimates them.\nconst servingsStated = /\\b(serves|servings|yield|yields)\\s*[:\\-]?\\s*(about\\s+)?\\d/i.test(text) || /\\bmakes\\s+(about\\s+)?\\d/i.test(text);\nreturn { json: { ...job,\n  name: chooseName(), description: p.description,\n  servings: servingsStated && Number(p.servings) > 0 ? Math.round(Number(p.servings)) : 0,\n  prep_time: p.prep_time || '', cook_time: p.cook_time || '',\n  ingredients: (p.ingredients || []).filter(i => i && String(i.text || '').trim()),\n  instructions: (p.instructions || []).filter(s => String(s || '').trim()),\n  notes: p.notes || '', retried: RETRY\n} };\n"
+      },
+      "name": "Read recipe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -250
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Read_OK_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Read OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -250
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The first try (with thinking) failed: try once more right away without thinking.\nconst first = $('Build extraction request').first().json;\nreturn { json: { ...first, firstError: $json.error || 'unknown', body: { ...first.body, think: false,\n  options: { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, num_ctx: first.body.options.num_ctx, num_predict: 4096 } } } };\n"
+      },
+      "name": "Build extraction request (no thinking)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "options": {
+          "timeout": 600000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Ask Ollama (no thinking)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        -150
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's answer for this recipe.\nconst SRC = 'Build extraction request (no thinking)';\nconst RETRY = true;\nconst src = $(SRC).first().json;\nconst job = src.job;\nlet p;\ntry { p = JSON.parse($json.message.content); if (!p || !Array.isArray(p.ingredients)) throw new Error('no ingredients'); }\ncatch (e) {\n  let why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n  if (RETRY) why = `with thinking: ${src.firstError}; without thinking: ${why}`;\n  return { json: { ...job, error: why } };\n}\nconst text = src.docText || '';\nfunction chooseName() {\n  if (!job.target) return p.name;\n  if (!job.nameClash) return job.target.name;\n  const aiName = String(p.name || '').trim();\n  return aiName && aiName.toLowerCase() !== job.nameClash.name.toLowerCase() ? aiName : job.target.name;\n}\n// Servings only count if the text itself gives a number (\"Serves 6\", \"Makes 24\"...); otherwise the nightly run estimates them.\nconst servingsStated = /\\b(serves|servings|yield|yields)\\s*[:\\-]?\\s*(about\\s+)?\\d/i.test(text) || /\\bmakes\\s+(about\\s+)?\\d/i.test(text);\nreturn { json: { ...job,\n  name: chooseName(), description: p.description,\n  servings: servingsStated && Number(p.servings) > 0 ? Math.round(Number(p.servings)) : 0,\n  prep_time: p.prep_time || '', cook_time: p.cook_time || '',\n  ingredients: (p.ingredients || []).filter(i => i && String(i.text || '').trim()),\n  instructions: (p.instructions || []).filter(s => String(s || '').trim()),\n  notes: p.notes || '', retried: RETRY\n} };\n"
+      },
+      "name": "Read recipe (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Put the recipes back together by file. A file is only saved if EVERY recipe in it was read successfully,\n// so a half-read file is left in the Inbox and tried again the next night.\nconst byFile = new Map();\nfor (const r of $input.all().map(i => i.json).filter(r => r && r.fileId)) {\n  if (!byFile.has(r.fileId)) byFile.set(r.fileId, []);\n  byFile.get(r.fileId).push(r);\n}\nif (!byFile.size) return [{ json: { idle: true } }];\nconst used = new Set();\nconst key = s => String(s || '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');\nreturn [...byFile.values()].map(rs => {\n  rs.sort((a, b) => a.jobIndex - b.jobIndex);\n  for (const r of rs) {\n    if (r.error || !r.name) continue;\n    let name = String(r.name).trim();\n    if (used.has(key(name))) name = `${name} (${r.docName})`;\n    used.add(key(name));\n    r.name = name;\n  }\n  const f = rs[0];\n  const failures = rs.filter(r => r.error);\n  return { json: {\n    fileId: f.fileId, docName: f.docName, kind: f.kind, scanned: !!f.scanned, readBy: f.readBy || '', visionProblem: f.visionProblem || '',\n    ok: failures.length === 0,\n    failures: failures.map(r => ({ recipe: (r.target && r.target.name) || r.docName, reason: r.error })),\n    recipes: rs\n  } };\n});\n"
+      },
+      "name": "Group by file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Files to Save",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2200,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once at the end.\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst rs = $input.all().map(i => i.json).filter(r => r && r.status);\nconst skipped = $('Choose files').all().flatMap(i => i.json.skipped || []);\nconst imported = rs.filter(r => r.status === 'imported'), failed = rs.filter(r => r.status === 'failed'), pv = rs.filter(r => r.status === 'preview');\nconst n = imported.reduce((a, r) => a + r.recipes.length, 0);\nconst parts = [];\nif (preview) parts.push(`${pv.length} file(s) read, ${pv.reduce((a, r) => a + r.recipes.length, 0)} recipe(s) found`);\nelse parts.push(`${imported.length} file(s) imported as ${n} recipe(s)`);\nif (failed.length) parts.push(`${failed.length} file(s) failed (left in the Inbox for tomorrow night)`);\nif (skipped.length) parts.push(`${skipped.length} file(s) skipped`);\nif (!rs.length && !skipped.length) parts.push('the Inbox was empty');\nreturn [{ json: { summary: `${preview ? 'PREVIEW (nothing saved, nothing moved): ' : ''}${parts.join(', ')}.` } }, ...rs.map(r => ({ json: r })), ...skipped.map(x => ({ json: { SKIPPED: x.file, why: x.why } }))];\n"
+      },
+      "name": "Final report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -900
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Has_recipes_",
+              "leftValue": "={{ $json.idle !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Has recipes?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -650
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "All_read_",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "All read?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -650
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $json;\nreturn { json: { status: 'failed', file: d.docName, reason: d.failures.map(x => `${x.recipe}: ${x.reason}`).join(' | '), inbox: 'left in the Inbox - tried again tomorrow night' } };\n"
+      },
+      "name": "Record read failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn one file's recipe(s) into what Mealie expects. Tags, servings estimates, nutrition and conversions come later, from the nightly run.\nconst d = $json;\nconst tagItems = $('Get tag list').first().json.items || [];\nconst tagByName = Object.fromEntries(tagItems.map(t => [t.name.toLowerCase(), t]));\n// Names are compared the way Mealie makes its web addresses: \"Crêpes\" and \"Crepes\" count as the same name.\nconst key = s => String(s || '').normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');\nconst taken = new Set(($('Get all recipes').first().json.items || []).flatMap(r => [key(r.name), String(r.slug || '')]));\nconst fileUrl = d.kind === 'doc' ? `https://docs.google.com/document/d/${d.fileId}/edit` : `https://drive.google.com/file/d/${d.fileId}/view`;\nconst n = d.recipes.length, multi = n > 1;\nconst payloads = d.recipes.map((r, idx) => {\n  let name = String(r.name || d.docName).trim();\n  const fileBase = d.docName.replace(/\\.[a-z0-9]{2,5}$/i, '').trim();\n  if (taken.has(key(name)) && key(fileBase) !== key(name)) name = `${name} (${fileBase})`;\n  let k = 2; const baseName = name;\n  while (taken.has(key(name))) name = `${baseName} ${k++}`;\n  taken.add(key(name));\n  let lastSection = '';\n  const recipeIngredient = (r.ingredients || []).map(ing => {\n    let section = String(ing.section || '').trim();\n    if (/^ingredients?:?$/i.test(section)) section = '';\n    const title = section && section !== lastSection ? section : '';\n    lastSection = section;\n    return { title, note: ing.text, originalText: ing.text, quantity: 0, unit: null, food: null, disableAmount: true };\n  });\n  const recipeInstructions = (r.instructions || []).map(text => ({ title: '', text, ingredientReferences: [] }));\n  const noSteps = !recipeInstructions.length;\n  const check = [];\n  if (d.scanned) check.push(`Read from a scan or photo by ${d.readBy === 'vision model' ? 'the AI vision model' : 'OCR'} - check the ingredients and amounts against the original.${d.visionProblem ? ` (The vision model couldn't read it: ${d.visionProblem}.)` : ''}`);\n  if (noSteps) check.push('No steps found in the file - the recipe may be incomplete.');\n  if (multi) check.push(`Split out by AI from a file holding ${n} recipes; check it took the right ingredients and steps.`);\n  if (r.listError) check.push(`Could not check whether this file holds more than one recipe (${r.listError}); imported as one recipe.`);\n  if (r.retried) check.push('Read on a second attempt without AI thinking.');\n  const notes = [];\n  if (r.notes) notes.push({ title: 'Notes', text: r.notes });\n  if (check.length) notes.push({ title: 'Estimated / to check', text: check.join('\\n') });\n  notes.push({ title: 'Source', text: `Imported from the Drive Inbox, file \"${d.docName}\"${multi ? ` (recipe ${idx + 1} of ${n})` : ''}: ${fileUrl}` });\n  const tags = [];\n  const nr = tagByName['needs review'];\n  if (nr && (d.scanned || noSteps || r.needsReview || r.listError)) tags.push({ id: nr.id, name: nr.name, slug: nr.slug });\n  const payload = { name, description: r.description || '', prepTime: r.prep_time || '', cookTime: r.cook_time || '',\n    recipeIngredient, recipeInstructions, notes, tags, orgURL: fileUrl, extras: { intake_file_id: d.fileId } };\n  if (r.servings > 0) { payload.recipeServings = r.servings; payload.recipeYield = `${r.servings} servings`; }\n  return payload;\n});\nreturn { json: { fileId: d.fileId, docName: d.docName, kind: d.kind, scanned: d.scanned, readBy: d.readBy || '', multi, payloads } };\n"
+      },
+      "name": "Prepare recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Save_",
+              "leftValue": "={{ !($('Settings').first().json.previewOnly === true || String($('Settings').first().json.previewOnly).toLowerCase() === 'true') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Prepare recipes').first().json;\n// A scan with one recipe gets a trial photo search in previews too. Open \"Cut out photo\" in the execution to\n// see the cut-out.\nlet photo;\nif (p.scanned && !p.multi && ['pdf', 'image'].includes(p.kind)) {\n  photo = 'no photo: the photo step did not finish';\n  try {\n    const r = $('Scan photo result').first().json;\n    if (r.fileId === p.fileId) photo = r.found ? `would use the photo cut from page ${r.page} (${r.size}, looks like ${r.looksLike}); open \"Cut out photo\" to see it` : `no photo: ${r.why}`;\n  } catch (e) {}\n}\nreturn { json: { status: 'preview', file: p.docName, ...(p.scanned ? { note: `read by ${p.readBy === 'vision model' ? 'the vision model' : 'OCR'} - would be tagged Needs Review` } : {}),\n  recipes: p.payloads.map(x => ({ name: x.name, servings: x.recipeServings || 'not stated (nightly run estimates)', ingredients: x.recipeIngredient.map(i => i.note), steps: x.recipeInstructions.length,\n    notes: x.notes.map(n => `${n.title}: ${n.text}`), tags: x.tags.map(t => t.name) })), ...(photo ? { photo } : {}) } };\n"
+      },
+      "name": "Record preview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per recipe to create.\nconst doc = $('Prepare recipes').first().json;\nreturn doc.payloads.map((payload, index) => ({ json: { fileId: doc.fileId, docName: doc.docName, multi: doc.multi, index, payload } }));\n"
+      },
+      "name": "One item per recipe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        -760
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:9925/api/recipes",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          },
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.payload.name }) }}"
+      },
+      "name": "Create recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        -760
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the new recipes' addresses; recipes split from one file get a \"Related recipes\" note linking the others.\nconst BASE = 'http://your-server:9925';\nconst reqs = $('One item per recipe').all().map(i => i.json);\nconst res = $input.all().map(i => i.json);\nconst made = reqs.map((r, k) => {\n  const out = res[k] || {};\n  const slug = out.error ? '' : String(out.data || '').replace(/\"/g, '').trim();\n  return { ...r, slug, createError: out.error ? (typeof out.error === 'string' ? out.error : (out.error.message || JSON.stringify(out.error))) : (slug ? '' : 'Mealie did not return a recipe') };\n});\nreturn made.map(m => {\n  const payload = JSON.parse(JSON.stringify(m.payload));\n  if (m.multi) {\n    const lines = made.filter(o => o !== m).map(o => o.slug ? `- [${o.payload.name}](${BASE}/g/home/r/${o.slug})` : `- ${o.payload.name}`);\n    const at = payload.notes.findIndex(x => x.title === 'Source');\n    payload.notes.splice(at >= 0 ? at : payload.notes.length, 0, { title: 'Related recipes', text: `From the same file, \"${m.docName}\":\\n${lines.join('\\n')}` });\n  }\n  // A recipe that couldn't be created gets a harmless \"read\" request instead of an update.\n  return { json: { ...m, payload, method: m.slug ? 'PATCH' : 'GET', url: m.slug ? `${BASE}/api/recipes/${m.slug}` : `${BASE}/api/app/about` } };\n});\n"
+      },
+      "name": "Add cross-links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -760
+      ]
+    },
+    {
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      },
+      "name": "Fill in recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        -760
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Did every recipe from this file get created and filled in? If not, the ones that were made are deleted again,\n// so the file can be tried cleanly the next night (no half-empty recipes left behind).\nconst doc = $('Prepare recipes').first().json;\nconst made = $('Add cross-links').all().map(i => i.json);\nconst res = $input.all().map(i => i.json);\nconst problems = [];\nmade.forEach((m, k) => {\n  if (m.createError) problems.push(`${m.payload.name}: could not be created (${m.createError})`);\n  else if (res[k] && res[k].error) problems.push(`${m.payload.name}: could not be filled in (${res[k].error.message || JSON.stringify(res[k].error)})`);\n});\nreturn { json: { fileId: doc.fileId, docName: doc.docName, kind: doc.kind, scanned: doc.scanned, readBy: doc.readBy || '', multi: doc.multi,\n  allSaved: problems.length === 0, problems,\n  recipes: made.filter(m => m.slug).map(m => ({ name: m.payload.name, slug: m.slug, tags: m.payload.tags })),\n  // One recipe in the file: a saved web page gets its biggest picture; a scan or photo gets its food photo cut out.\n  photoWanted: problems.length === 0 && !doc.multi && (doc.scanned ? ['pdf', 'image'].includes(doc.kind) : doc.kind === 'pdf'),\n  photoMode: doc.scanned ? 'scan' : 'pdf' } };\n"
+      },
+      "name": "Check saves",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        -760
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "All_saved_",
+              "leftValue": "={{ $json.allSaved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "All saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        -760
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Delete the recipes that were made from this file, since not all of them could be saved.\nconst c = $json;\nreturn c.recipes.length ? c.recipes.map(r => ({ json: { slug: r.slug } })) : [{ json: { nothing: true } }];\n"
+      },
+      "name": "Undo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        -600
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Anything_to_undo_",
+              "leftValue": "={{ $json.nothing !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Anything to undo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        -600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Delete recipe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5060,
+        -650
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Check saves').first().json;\nreturn { json: { status: 'failed', file: c.docName, reason: c.problems.join(' | '), inbox: 'left in the Inbox - tried again tomorrow night' + (c.recipes.length ? ` (the ${c.recipes.length} recipe(s) that were made were deleted again)` : '') } };\n"
+      },
+      "name": "Record save failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        -600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Check saves').first().json.fileId }}",
+          "mode": "id"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $('Settings').first().json.importedFolderId }}",
+          "mode": "id"
+        }
+      },
+      "name": "Move file",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        4620,
+        -900
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Moved_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Moved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        -900
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "update",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Check saves').first().json.fileId }}",
+          "mode": "id"
+        },
+        "newUpdatedFileName": "=✓ Imported – {{ $('Check saves').first().json.docName }}",
+        "options": {}
+      },
+      "name": "Rename file",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        5060,
+        -800
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// What happened to the file in the Inbox.\nconst moveErr = $('Move file').first().json.error;\nlet file;\nif (!moveErr) file = 'moved to Mealie Imported';\nelse if (!$json.error) file = 'could not be moved, so it was renamed \"✓ Imported – ...\" in the Inbox';\nelse file = 'could not be moved or renamed - it stays in the Inbox, but will not be imported again; you can remove it';\nreturn { json: { file } };\n"
+      },
+      "name": "File handled",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        -900
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Photo_wanted_",
+              "leftValue": "={{ $('Check saves').first().json.photoWanted === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Photo wanted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        -900
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Check saves').first().json.fileId }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "name": "Download PDF again",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        5720,
+        -1000
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/misc/extract-images",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "format",
+              "value": "png"
+            },
+            {
+              "name": "allowDuplicates",
+              "value": "false"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Extract images",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5940,
+        -1000
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "decompress",
+        "binaryPropertyName": "data",
+        "outputPrefix": "file_"
+      },
+      "name": "Unzip",
+      "type": "n8n-nodes-base.compression",
+      "typeVersion": 1.1,
+      "position": [
+        6160,
+        -1000
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick the recipe's main photo from the pictures inside the PDF: the biggest one that looks like a photo\n// (not a logo, icon or long banner ad).\nconst c = $('Check saves').first().json;\nconst slug = c.recipes[0].slug;\nfunction size(buf) {\n  if (buf.length > 24 && buf.readUInt32BE(0) === 0x89504e47) return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20), ext: 'png' };\n  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {\n    let i = 2;\n    while (i + 9 < buf.length) {\n      if (buf[i] !== 0xff) { i++; continue; }\n      const m = buf[i + 1];\n      if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7), ext: 'jpg' };\n      i += 2 + buf.readUInt16BE(i + 2);\n    }\n    return { w: 0, h: 0, ext: 'jpg' };\n  }\n  return null;\n}\n// The pictures, unzipped from Stirling's answer.\nconst unz = $input.first();\nconst keys = unz && unz.binary && !unz.json.error ? Object.keys(unz.binary) : [];\nlet best = null;\nfor (const key of keys) {\n  let buf;\n  try { buf = await this.helpers.getBinaryDataBuffer(0, key); } catch (e) { continue; }\n  const d = size(buf);\n  if (!d || d.w < 300 || d.h < 200) continue;\n  const ratio = d.w / d.h;\n  if (ratio > 2.5 || ratio < 0.5) continue;\n  const area = d.w * d.h;\n  if (!best || area > best.area) best = { key, ...d, area };\n}\nif (!best) return { json: { found: false, fileId: c.fileId, slug, why: keys.length ? 'no picture in the PDF looked like a recipe photo' : 'no pictures found in the PDF (or Stirling could not extract them)' } };\nconst bin = unz.binary[best.key];\nreturn { json: { found: true, fileId: c.fileId, slug, ext: best.ext, size: `${best.w}x${best.h}` }, binary: { photo: { ...bin, fileName: `photo.${best.ext}`, mimeType: best.ext === 'png' ? 'image/png' : 'image/jpeg' } } };\n"
+      },
+      "name": "Pick photo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6380,
+        -1000
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Photo_found_",
+              "leftValue": "={{ $json.found === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Photo found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6600,
+        -1000
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}/image",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "image",
+              "inputDataFieldName": "photo"
+            },
+            {
+              "name": "extension",
+              "value": "={{ $json.ext }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Upload photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        9680,
+        -1100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Was the photo accepted by Mealie? If so, add the photo tag: \"Photo: Scan\" for a photo cut from a scan,\n// \"Photo: Online\" for one taken from a saved web page (if that tag exists in Mealie).\nconst c = $('Check saves').first().json;\n// Only trust a step's output if it belongs to this file (in a loop, a step that didn't run this time still\n// shows its output from an earlier file).\nconst cur = n => { try { const j = $(n).first().json; return j && j.fileId === c.fileId ? j : null; } catch (e) { return null; } };\nconst pick = cur('Scan photo result') || cur('Pick photo') || {};\nconst scan = pick.scan === true;\nconst label = scan ? 'Photo: Scan' : 'Photo: Online';\nconst ok = !$json.error;\nconst tagItems = $('Get tag list').first().json.items || [];\nconst photoTag = tagItems.find(t => (scan ? /^photo:?\\s*scan$/i : /^photo:?\\s*online$/i).test(t.name));\nconst tags = [...(c.recipes[0].tags || []), ...(photoTag ? [{ id: photoTag.id, name: photoTag.name, slug: photoTag.slug }] : [])];\nconst what = scan ? `photo cut from the scan (page ${pick.page}, ${pick.size}, looks like ${pick.looksLike})` : `photo added from the PDF (${pick.size})`;\nreturn { json: { fileId: c.fileId, slug: pick.slug || c.recipes[0].slug, uploaded: ok, tagIt: ok && !!photoTag, tags,\n  photo: ok ? `${what}${photoTag ? '' : ` - no \"${label}\" tag found in Mealie, so not tagged`}` : `photo found but Mealie refused it (${$json.error.message || JSON.stringify($json.error)})` } };\n"
+      },
+      "name": "Photo uploaded",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9900,
+        -1100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Tag_photo_",
+              "leftValue": "={{ $json.tagIt === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Tag photo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        10120,
+        -1100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tags: $json.tags }) }}"
+      },
+      "name": "Add photo tag",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        10340,
+        -1150
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Photo result for the report.\nconst c = $('Check saves').first().json;\nconst cur = n => { try { const j = $(n).first().json; return j && j.fileId === c.fileId ? j : null; } catch (e) { return null; } };\nconst pick = cur('Scan photo result') || cur('Pick photo');\nif (!pick) return { json: { fileId: c.fileId, photo: 'no photo: the photo step did not finish' } };\nif (!pick.found) return { json: { fileId: c.fileId, photo: `no photo: ${pick.why}${pick.scan ? ' (the 4:30 photo run will look online instead)' : ''}` } };\nconst up = cur('Photo uploaded');\nif (!up) return { json: { fileId: c.fileId, photo: 'no photo: the upload step did not finish' } };\nreturn { json: { fileId: c.fileId, photo: up.photo + (up.tagIt && $json.error ? ' (but the photo tag could not be saved)' : '') } };\n"
+      },
+      "name": "Photo done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10560,
+        -1000
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const BASE = 'http://your-server:9925';\nconst c = $('Check saves').first().json;\nconst f = $('File handled').first().json;\nlet photo = 'not tried (only for files with one recipe)';\nif (c.photoWanted) {\n  photo = 'no photo: the photo step did not finish';\n  try { const d = $('Photo done').first().json; if (d.fileId === c.fileId) photo = d.photo; } catch (e) {}\n}\nreturn { json: { status: 'imported', file: c.docName, recipes: c.recipes.map(r => `${r.name} - ${BASE}/g/home/r/${r.slug}`),\n  ...(c.scanned ? { note: `read by ${c.readBy === 'vision model' ? 'the vision model' : 'OCR'} - tagged Needs Review` } : {}), photo, inbox: f.file } };\n"
+      },
+      "name": "Record saved",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10780,
+        -900
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Scan_photo_",
+              "leftValue": "={{ $('Check saves').first().json.photoMode === 'scan' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Scan photo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        -1150
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Preview_scan_photo_",
+              "leftValue": "={{ $json.scanned === true && $json.multi !== true && ['pdf', 'image'].includes($json.kind) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Preview scan photo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Set up the photo search for a scanned file with one recipe: the cookbook's own photo gets cut out of the\n// page. Runs on real imports and in previews (so the cut-out can be checked first; nothing is uploaded then).\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst d = $('Prepare recipes').first().json;\nlet slug = '';\nif (!preview) {\n  try { const c = $('Check saves').first().json; if (c.fileId === d.fileId && c.recipes && c.recipes[0]) slug = c.recipes[0].slug; } catch (e) {}\n}\nconst p = (d.payloads || [])[0] || {};\nreturn { json: { fileId: d.fileId, docName: d.docName, kind: d.kind, preview, slug, name: p.name || d.docName,\n  description: String(p.description || '').slice(0, 300),\n  ingredients: (p.recipeIngredient || []).map(i => i.note || i.display || '').filter(Boolean).slice(0, 10) } };\n"
+      },
+      "name": "Photo job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5720,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Photo job').first().json.fileId }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "name": "Download scan",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        5940,
+        -1400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Scan_is_PDF_",
+              "leftValue": "={{ $('Photo job').first().json.kind === 'pdf' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Scan is PDF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6160,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.stirlingUrl }}/api/v1/convert/pdf/img",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-KEY",
+              "value": "={{ $('Settings').first().json.stirlingApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "fileInput",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "imageFormat",
+              "value": "jpg"
+            },
+            {
+              "name": "singleOrMultiple",
+              "value": "multiple"
+            },
+            {
+              "name": "colorType",
+              "value": "color"
+            },
+            {
+              "name": "dpi",
+              "value": "200"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Scan pages to images",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6380,
+        -1500
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Scan_zipped_",
+              "leftValue": "={{ /zip|octet-stream/i.test(($binary.data || {}).mimeType || '') || /\\.zip$/i.test(($binary.data || {}).fileName || '') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Scan zipped?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6600,
+        -1500
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "decompress",
+        "binaryPropertyName": "data",
+        "outputPrefix": "page_"
+      },
+      "name": "Unzip scan pages",
+      "type": "n8n-nodes-base.compression",
+      "typeVersion": 1.1,
+      "position": [
+        6820,
+        -1550
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask the vision model where the food photo is on each scanned page. Qwen3-VL gives boxes on a 0-1000 scale\n// of the page's width and height, so the page's real size doesn't matter. One request per page (at most 6),\n// sent as a file because n8n expressions can't carry a whole page image.\nconst s = $('Settings').first().json;\nconst job = $('Photo job').first().json;\nfunction size(b) {\n  if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), ext: 'png' };\n  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {\n    let i = 2;\n    while (i + 9 < b.length) {\n      if (b[i] !== 0xff) { i++; continue; }\n      const m = b[i + 1];\n      if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { h: b.readUInt16BE(i + 5), w: b.readUInt16BE(i + 7), ext: 'jpg' };\n      i += 2 + b.readUInt16BE(i + 2);\n    }\n  }\n  return null;\n}\nconst inErr = ($input.first() && $input.first().json && $input.first().json.error) || null;\nconst pages = [], skipped = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const b = items[i].binary || {};\n  for (const key of Object.keys(b)) {\n    let buf;\n    try { buf = await this.helpers.getBinaryDataBuffer(i, key); } catch (e) { continue; }\n    const d = size(buf);\n    if (!d) { skipped.push(`${b[key].fileName || key} is not a JPG or PNG`); continue; }\n    pages.push({ i, key, name: String(b[key].fileName || key), ...d, b64: buf.toString('base64') });\n  }\n}\npages.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));\nif (!pages.length) {\n  const why = inErr ? `could not get the scanned pages (${String(inErr.message || JSON.stringify(inErr)).slice(0, 120)})`\n    : (skipped.length ? `the vision model can't open the scan (${skipped.join('; ')})` : 'could not get the scanned pages');\n  return [{ json: { noPages: true, fileId: job.fileId, why } }];\n}\nconst prompt = `This is a page from a cookbook. Locate the photograph of food on this page (a real photo of the dish, not text, a drawing, an icon or a decorative border). Report bbox coordinates in JSON format, like [{\"bbox_2d\": [x1, y1, x2, y2], \"label\": \"food photo\"}]. If there is no photograph of food on the page, answer [].`;\nconst out = [];\nfor (const p of pages.slice(0, 6)) {\n  const body = { model: s.visionModel, stream: false,\n    options: { temperature: 0.1, top_p: 0.8, top_k: 20, num_ctx: 16384, num_predict: 300 },\n    messages: [{ role: 'user', content: prompt, images: [p.b64] }] };\n  const request = await this.helpers.prepareBinaryData(Buffer.from(JSON.stringify(body)), `find-${out.length + 1}.json`, 'application/json');\n  out.push({ json: { fileId: job.fileId, page: out.length + 1, w: p.w, h: p.h, ext: p.ext },\n    binary: { request, page: { ...items[p.i].binary[p.key], fileName: `page.${p.ext}`, mimeType: p.ext === 'png' ? 'image/png' : 'image/jpeg' } } });\n}\nreturn out;\n"
+      },
+      "name": "Find photo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7040,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Any_pages_",
+              "leftValue": "={{ $json.noPages !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Any pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        7260,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "request",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 600000
+        }
+      },
+      "name": "Ask vision model (find photo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7480,
+        -1450
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick where to cut: the biggest sensible photo box the vision model found on any page. A box has to be a\n// real part of the page (3% to 95% of it), at least 300x200 pixels, and photo-shaped.\nconst job = $('Photo job').first().json;\nconst pages = $('Find photo').all();\nconst first = pages[0] && pages[0].json;\nif (!first || first.noPages) return { json: { found: false, fileId: job.fileId, why: (first && first.why) || 'could not get the scanned pages' } };\nfunction boxes(text) {\n  const out = [];\n  const num = '(-?\\\\d+(?:\\\\.\\\\d+)?)';\n  const re = new RegExp(`\\\\[\\\\s*${num}\\\\s*,\\\\s*${num}\\\\s*,\\\\s*${num}\\\\s*,\\\\s*${num}\\\\s*\\\\]`, 'g');\n  let m;\n  while ((m = re.exec(String(text || '')))) out.push(m.slice(1, 5).map(Number));\n  return out;\n}\nconst answers = $input.all().map(i => i.json);\nconst notes = [];\nlet best = null;\nanswers.forEach((a, k) => {\n  const pg = pages[k] && pages[k].json;\n  if (!pg) return;\n  if (a.error || !a.message) { notes.push(`page ${pg.page}: vision model gave no answer`); return; }\n  const found = boxes(a.message.content);\n  if (!found.length) { notes.push(`page ${pg.page}: no photo`); return; }\n  for (const [x1, y1, x2, y2] of found) {\n    const bx = [Math.max(0, Math.min(x1, x2)), Math.max(0, Math.min(y1, y2)), Math.min(1000, Math.max(x1, x2)), Math.min(1000, Math.max(y1, y2))];\n    const frac = (bx[2] - bx[0]) * (bx[3] - bx[1]) / 1e6;\n    // 1% inset trims the page or border edge that boxes often include\n    const ix = (bx[2] - bx[0]) * 0.01, iy = (bx[3] - bx[1]) * 0.01;\n    const x = Math.round((bx[0] + ix) / 1000 * pg.w), y = Math.round((bx[1] + iy) / 1000 * pg.h);\n    const w = Math.round((bx[2] - bx[0] - 2 * ix) / 1000 * pg.w), h = Math.round((bx[3] - bx[1] - 2 * iy) / 1000 * pg.h);\n    if (frac < 0.03) { notes.push(`page ${pg.page}: photo area too small`); continue; }\n    if (frac > 0.95) { notes.push(`page ${pg.page}: the \"photo\" was the whole page`); continue; }\n    if (w < 300 || h < 200) { notes.push(`page ${pg.page}: photo too small (${w}x${h})`); continue; }\n    if (w / h > 3 || w / h < 0.33) { notes.push(`page ${pg.page}: odd shape for a photo (${w}x${h})`); continue; }\n    if (!best || w * h > best.w * best.h) best = { k, page: pg.page, x, y, w, h, ext: pg.ext };\n  }\n});\nif (!best) return { json: { found: false, fileId: job.fileId, why: `no photo found on the page${pages.length > 1 ? 's' : ''} (${notes.join('; ') || 'no answer'})` } };\nreturn { json: { found: true, fileId: job.fileId, page: best.page, x: best.x, y: best.y, w: best.w, h: best.h },\n  binary: { photo: pages[best.k].binary.page } };\n"
+      },
+      "name": "Choose photo area",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7700,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Area_found_",
+              "leftValue": "={{ $json.found === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Area found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        7920,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "crop",
+        "dataPropertyName": "photo",
+        "width": "={{ $json.w }}",
+        "height": "={{ $json.h }}",
+        "positionX": "={{ $json.x }}",
+        "positionY": "={{ $json.y }}",
+        "options": {
+          "destinationKey": "photo",
+          "format": "jpeg",
+          "quality": 90,
+          "fileName": "photo.jpg"
+        }
+      },
+      "name": "Cut out photo",
+      "type": "n8n-nodes-base.editImage",
+      "typeVersion": 1,
+      "position": [
+        8140,
+        -1450
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask the vision model to look at the cut-out: is it really the food photo, without a chunk of the recipe's\n// printed text in it? No \"does it match the recipe\" question: the page holds only this recipe, so a food\n// photo on it is this recipe's photo (asking made the model turn down a right one).\nconst s = $('Settings').first().json;\nconst job = $('Photo job').first().json;\nconst area = $('Choose photo area').first().json;\nconst it = $input.first();\nif (it.json && it.json.error) return { json: { skip: true, fileId: job.fileId, why: `could not cut the photo out (${String(it.json.error.message || it.json.error).slice(0, 120)})` } };\nconst key = it.binary && (it.binary.photo ? 'photo' : Object.keys(it.binary)[0]);\nlet buf = null;\ntry { buf = key ? await this.helpers.getBinaryDataBuffer(0, key) : null; } catch (e) {}\nif (!buf || !buf.length) return { json: { skip: true, fileId: job.fileId, why: 'the cut-out came back empty' } };\nconst prompt = `This picture was cut out of a cookbook page, from the recipe \"${job.name}\".\n\nAnswer in this order:\n- dish_seen: in 2 to 6 words, the food you see.\n- is_food_photo: it is a real photograph of food (not a drawing, an icon, or a page of text).\n- mostly_photo: the photo fills the picture; there is no large block of printed recipe text, ingredient list or steps in it. A small caption, a title or a thin border is fine.\n- whole_photo: the photo doesn't look cut off in the middle of the dish.\n- confidence: 0 to 100, how sure you are that this is a clean, complete food photo.`;\nconst schema = { type: 'object', properties: { dish_seen: { type: 'string' }, is_food_photo: { type: 'boolean' }, mostly_photo: { type: 'boolean' },\n  whole_photo: { type: 'boolean' }, confidence: { type: 'number' } },\n  required: ['dish_seen', 'is_food_photo', 'mostly_photo', 'whole_photo', 'confidence'] };\nconst body = { model: s.visionModel, stream: false, format: schema,\n  options: { temperature: 0.1, top_p: 0.8, top_k: 20, num_ctx: 16384, num_predict: 400 },\n  messages: [{ role: 'user', content: prompt, images: [buf.toString('base64')] }] };\nconst request = await this.helpers.prepareBinaryData(Buffer.from(JSON.stringify(body)), 'check.json', 'application/json');\nreturn { json: { fileId: job.fileId, size: `${area.w}x${area.h}`, page: area.page }, binary: { request, photo: { ...it.binary[key], fileName: 'photo.jpg', mimeType: 'image/jpeg' } } };\n"
+      },
+      "name": "Check cut photo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8360,
+        -1450
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Ready_to_check_",
+              "leftValue": "={{ $json.skip !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ready to check?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        8580,
+        -1450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "request",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 600000
+        }
+      },
+      "name": "Ask vision model (check photo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8800,
+        -1500
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The outcome of the scan photo search, whichever step it ended at.\nconst job = $('Photo job').first().json;\nconst a = $input.first().json || {};\nconst fail = why => ({ json: { found: false, scan: true, fileId: job.fileId, slug: job.slug, preview: job.preview, why } });\nif (a.found === false || a.skip) return fail(a.why || 'no photo found');\nlet v = null;\ntry { v = JSON.parse(a.message.content); } catch (e) {}\nif (!v) return fail(`the vision model gave no answer when checking the cut-out${a.error ? ` (${String(a.error.message || a.error).slice(0, 120)})` : ''}`);\nconst chk = $('Check cut photo').first();\nconst fails = ['is_food_photo', 'mostly_photo', 'whole_photo'].filter(f => v[f] !== true);\nconst conf = Number(v.confidence) || 0;\nconst seen = String(v.dish_seen || '?').slice(0, 60);\nif (fails.length || conf < 60) return fail(`the cut-out was rejected: looks like ${seen} (${fails.length ? fails.join(', ') + ' failed' : 'low confidence'}, ${conf})`);\nreturn { json: { found: true, scan: true, fileId: job.fileId, slug: job.slug, preview: job.preview, ext: 'jpg',\n  size: chk.json.size, page: chk.json.page, looksLike: seen, confidence: conf },\n  binary: { photo: chk.binary.photo } };\n"
+      },
+      "name": "Scan photo result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9020,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Use_cut_photo_",
+              "leftValue": "={{ $json.found === true && $json.preview !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Use cut photo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        9240,
+        -1400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Scan_preview_",
+              "leftValue": "={{ $json.preview === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Scan preview?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        9460,
+        -1300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Send this run's result to \"Recipe system alerts\": it checks in with Uptime Kuma, and posts to Discord if\n// anything below went wrong. Previews send nothing.\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst items = $input.all().map(i => i.json);\nconst problems = [];\nfor (const r of items) {\n  if (r.status === 'failed') problems.push(`${r.file}: not imported - ${r.reason} (left in the Inbox, tried again tomorrow night)`);\n  if (r.status === 'imported' && /could not be moved or renamed/.test(r.inbox || '')) problems.push(`${r.file}: imported, but it ${r.inbox}`);\n  if (r.status === 'imported' && /Mealie refused/.test(r.photo || '')) problems.push(`${r.file}: ${r.photo}`);\n}\nreturn { json: { send: !preview, workflow: 'Drive Inbox intake', summary: (items[0] || {}).summary || '', problems } };\n"
+      },
+      "name": "Alert summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -1120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Send_alert_",
+              "leftValue": "={{ $json.send === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Send alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -1120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.alertUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $json.workflow, summary: $json.summary, problems: $json.problems }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Send to alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        -1120
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start (manual)": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get tag list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get tag list": {
+      "main": [
+        [
+          {
+            "node": "Get all recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get all recipes": {
+      "main": [
+        [
+          {
+            "node": "List Inbox files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Inbox files": {
+      "main": [
+        [
+          {
+            "node": "Choose files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose files": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Files": {
+      "main": [
+        [
+          {
+            "node": "Make jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has file?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has file?": {
+      "main": [
+        [
+          {
+            "node": "Google Doc?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Doc?": {
+      "main": [
+        [
+          {
+            "node": "Download as text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download as text": {
+      "main": [
+        [
+          {
+            "node": "Read Doc text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Doc text": {
+      "main": [
+        [
+          {
+            "node": "Doc text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Doc text": {
+      "main": [
+        [
+          {
+            "node": "Plan recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Photo file?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo file?": {
+      "main": [
+        [
+          {
+            "node": "Photo to PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Word or text file?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo to PDF": {
+      "main": [
+        [
+          {
+            "node": "PDF ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Word or text file?": {
+      "main": [
+        [
+          {
+            "node": "Word to PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "PDF ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Word to PDF": {
+      "main": [
+        [
+          {
+            "node": "PDF ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF ready": {
+      "main": [
+        [
+          {
+            "node": "PDF to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF to text": {
+      "main": [
+        [
+          {
+            "node": "Check text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check text": {
+      "main": [
+        [
+          {
+            "node": "Needs OCR?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs OCR?": {
+      "main": [
+        [
+          {
+            "node": "Use vision model?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Plan recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use vision model?": {
+      "main": [
+        [
+          {
+            "node": "Pages to images",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pages to images": {
+      "main": [
+        [
+          {
+            "node": "Zipped?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zipped?": {
+      "main": [
+        [
+          {
+            "node": "Unzip pages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Page images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unzip pages": {
+      "main": [
+        [
+          {
+            "node": "Page images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page images": {
+      "main": [
+        [
+          {
+            "node": "Got pages?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Got pages?": {
+      "main": [
+        [
+          {
+            "node": "Ask vision model",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Join pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask vision model": {
+      "main": [
+        [
+          {
+            "node": "Join pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Join pages": {
+      "main": [
+        [
+          {
+            "node": "Vision read it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vision read it?": {
+      "main": [
+        [
+          {
+            "node": "Plan recipes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR": {
+      "main": [
+        [
+          {
+            "node": "OCR to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR to text": {
+      "main": [
+        [
+          {
+            "node": "OCR text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR text": {
+      "main": [
+        [
+          {
+            "node": "Plan recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan recipes": {
+      "main": [
+        [
+          {
+            "node": "Several recipes possible?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Several recipes possible?": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (plan)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (plan)": {
+      "main": [
+        [
+          {
+            "node": "Read recipe list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recipe list": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make jobs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Recipes": {
+      "main": [
+        [
+          {
+            "node": "Group by file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has recipe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has recipe?": {
+      "main": [
+        [
+          {
+            "node": "Build extraction request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build extraction request": {
+      "main": [
+        [
+          {
+            "node": "Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready?": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama": {
+      "main": [
+        [
+          {
+            "node": "Read recipe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recipe": {
+      "main": [
+        [
+          {
+            "node": "Read OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read OK?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build extraction request (no thinking)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build extraction request (no thinking)": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (no thinking)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (no thinking)": {
+      "main": [
+        [
+          {
+            "node": "Read recipe (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recipe (retry)": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group by file": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Files to Save": {
+      "main": [
+        [
+          {
+            "node": "Final report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has recipes?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has recipes?": {
+      "main": [
+        [
+          {
+            "node": "All read?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Files to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All read?": {
+      "main": [
+        [
+          {
+            "node": "Prepare recipes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record read failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record read failure": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare recipes": {
+      "main": [
+        [
+          {
+            "node": "Save?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save?": {
+      "main": [
+        [
+          {
+            "node": "One item per recipe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preview scan photo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preview scan photo?": {
+      "main": [
+        [
+          {
+            "node": "Photo job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record preview": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per recipe": {
+      "main": [
+        [
+          {
+            "node": "Create recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create recipes": {
+      "main": [
+        [
+          {
+            "node": "Add cross-links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add cross-links": {
+      "main": [
+        [
+          {
+            "node": "Fill in recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill in recipes": {
+      "main": [
+        [
+          {
+            "node": "Check saves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check saves": {
+      "main": [
+        [
+          {
+            "node": "All saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All saved?": {
+      "main": [
+        [
+          {
+            "node": "Move file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Undo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Undo": {
+      "main": [
+        [
+          {
+            "node": "Anything to undo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to undo?": {
+      "main": [
+        [
+          {
+            "node": "Delete recipe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record save failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete recipe": {
+      "main": [
+        [
+          {
+            "node": "Record save failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record save failure": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move file": {
+      "main": [
+        [
+          {
+            "node": "Moved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Moved?": {
+      "main": [
+        [
+          {
+            "node": "File handled",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rename file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rename file": {
+      "main": [
+        [
+          {
+            "node": "File handled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File handled": {
+      "main": [
+        [
+          {
+            "node": "Photo wanted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo wanted?": {
+      "main": [
+        [
+          {
+            "node": "Scan photo?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan photo?": {
+      "main": [
+        [
+          {
+            "node": "Photo job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download PDF again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo job": {
+      "main": [
+        [
+          {
+            "node": "Download scan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download scan": {
+      "main": [
+        [
+          {
+            "node": "Scan is PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan is PDF?": {
+      "main": [
+        [
+          {
+            "node": "Scan pages to images",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan pages to images": {
+      "main": [
+        [
+          {
+            "node": "Scan zipped?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan zipped?": {
+      "main": [
+        [
+          {
+            "node": "Unzip scan pages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unzip scan pages": {
+      "main": [
+        [
+          {
+            "node": "Find photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find photo": {
+      "main": [
+        [
+          {
+            "node": "Any pages?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any pages?": {
+      "main": [
+        [
+          {
+            "node": "Ask vision model (find photo)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Choose photo area",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask vision model (find photo)": {
+      "main": [
+        [
+          {
+            "node": "Choose photo area",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose photo area": {
+      "main": [
+        [
+          {
+            "node": "Area found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Area found?": {
+      "main": [
+        [
+          {
+            "node": "Cut out photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Scan photo result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cut out photo": {
+      "main": [
+        [
+          {
+            "node": "Check cut photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check cut photo": {
+      "main": [
+        [
+          {
+            "node": "Ready to check?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready to check?": {
+      "main": [
+        [
+          {
+            "node": "Ask vision model (check photo)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Scan photo result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask vision model (check photo)": {
+      "main": [
+        [
+          {
+            "node": "Scan photo result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan photo result": {
+      "main": [
+        [
+          {
+            "node": "Use cut photo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use cut photo?": {
+      "main": [
+        [
+          {
+            "node": "Upload photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Scan preview?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan preview?": {
+      "main": [
+        [
+          {
+            "node": "Record preview",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Photo done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download PDF again": {
+      "main": [
+        [
+          {
+            "node": "Extract images",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract images": {
+      "main": [
+        [
+          {
+            "node": "Unzip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unzip": {
+      "main": [
+        [
+          {
+            "node": "Pick photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick photo": {
+      "main": [
+        [
+          {
+            "node": "Photo found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo found?": {
+      "main": [
+        [
+          {
+            "node": "Upload photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Photo done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload photo": {
+      "main": [
+        [
+          {
+            "node": "Photo uploaded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo uploaded": {
+      "main": [
+        [
+          {
+            "node": "Tag photo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag photo?": {
+      "main": [
+        [
+          {
+            "node": "Add photo tag",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Photo done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add photo tag": {
+      "main": [
+        [
+          {
+            "node": "Photo done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo done": {
+      "main": [
+        [
+          {
+            "node": "Record saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record saved": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Files to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final report": {
+      "main": [
+        [
+          {
+            "node": "Alert summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert summary": {
+      "main": [
+        [
+          {
+            "node": "Send alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send alert?": {
+      "main": [
+        [
+          {
+            "node": "Send to alerts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "pinData": {}
+}

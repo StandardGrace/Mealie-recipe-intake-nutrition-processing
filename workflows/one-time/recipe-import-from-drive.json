@@ -1,0 +1,1372 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "width": 520,
+        "height": 300,
+        "content": "## Recipe importer v4\n**Settings** node:\n- **previewOnly** ON = only shows how each Doc would be split. Nothing is imported or deleted.\n- **testLimit** = how many Docs to take in a normal run (0 = all).\n\n**Choose recipes** node:\n- **REPLACE** = Docs already in Mealie to import again. Their old version is deleted first, only if the AI read every recipe in the Doc.\n- **ONLY** = retry specific Docs not yet in Mealie.\n\nStages: 1) check each Doc for several recipes, 2) AI reads each recipe, 3) save to Mealie."
+      },
+      "name": "How to run",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -420
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "rootFolderId",
+              "value": "YOUR_RECIPES_FOLDER_ID",
+              "type": "string"
+            },
+            {
+              "id": "s2",
+              "name": "testLimit",
+              "value": 0,
+              "type": "number"
+            },
+            {
+              "id": "s3",
+              "name": "previewOnly",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "searchMethod": "query",
+        "queryString": "='{{ $json.rootFolderId }}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "value": "={{ $json.rootFolderId }}",
+            "mode": "id"
+          }
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name"
+          ]
+        }
+      },
+      "name": "List subfolders",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const root = $('Settings').first().json.rootFolderId;\nconst seen = new Set([root]);\nconst folders = [{ json: { folderId: root, folderName: '(main folder)' } }];\nfor (const i of $input.all()) {\n  if (seen.has(i.json.id)) continue;\n  seen.add(i.json.id);\n  folders.push({ json: { folderId: i.json.id, folderName: i.json.name } });\n}\nreturn folders;"
+      },
+      "name": "Build folder list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "searchMethod": "query",
+        "queryString": "='{{ $json.folderId }}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "value": "={{ $json.folderId }}",
+            "mode": "id"
+          }
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType",
+            "parents"
+          ]
+        }
+      },
+      "name": "List recipe files",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const folders = Object.fromEntries($('Build folder list').all().map(f => [f.json.folderId, f.json.folderName]));\nconst seen = new Set();\nconst out = [];\nfor (const i of $input.all()) {\n  if (seen.has(i.json.id)) continue;\n  seen.add(i.json.id);\n  const parents = i.json.parents || [];\n  const parentId = parents.find(p => folders[p]);\n  if (parents.length && !parentId) continue;\n  out.push({ json: { fileId: i.json.id, name: i.json.name, mimeType: i.json.mimeType, folderName: parentId ? folders[parentId] : 'unknown' } });\n}\nreturn out;"
+      },
+      "name": "Attach folder names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Files that aren't Google Docs (PDFs, text files). Not imported yet - listed here so they don't get forgotten.\nreturn $input.all()\n  .filter(i => i.json.mimeType !== 'application/vnd.google-apps.document')\n  .map(i => ({ json: { name: i.json.name, type: i.json.mimeType, folder: i.json.folderName, fileId: i.json.fileId } }));"
+      },
+      "name": "Skipped non-Docs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/recipes?perPage=-1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "name": "Get existing recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/organizers/tags?perPage=-1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "name": "Get tag list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decide which Docs to send through this run.\n\n// NEVER IMPORT: Drive docs that are duplicates of recipes already in Mealie (or aren't recipes).\nconst NEVER = [\n  // Google Doc IDs to leave out, one per line, e.g.\n  // 'DOC_ID_HERE', // old copy of Banana Bread\n];\n\n// RETRY SPECIFIC RECIPES: Doc IDs that are NOT in Mealie yet, e.g. ['abc123', 'def456'].\n// Leave it empty [] for normal runs.\nconst ONLY = [];\n\n// RE-IMPORT AND REPLACE: Docs that are already in Mealie but should be imported again.\n// Their current Mealie version is deleted and replaced - but only if the AI step worked for every recipe in the Doc.\n// While this list has IDs in it, ONLY these Docs are processed. Empty it [] afterwards.\nconst REPLACE = [];\n\n// PREVIEW CHECKS: one-recipe Docs that only LOOK like several (a sauce section, two cooking methods...).\n// Used in previews to test whether the AI correctly says \"one recipe\". Never re-imported.\nconst CHECK_ONLY = [\n];\n\nconst settings = $('Settings').first().json;\nconst preview = settings.previewOnly === true || String(settings.previewOnly).toLowerCase() === 'true';\nconst limit = Number(settings.testLimit) || 0;\n\nconst all = $('Attach folder names').all().map(i => i.json);\nconst docs = all.filter(f => f.mimeType === 'application/vnd.google-apps.document');\n\n// What's already in Mealie, matched by the link back to its Drive file (Docs and PDFs).\nconst existing = $('Get existing recipes').first().json.items || [];\nconst idOf = url => (String(url || '').match(/\\/d\\/([^/?#]+)/) || [])[1];\nconst slugsByDoc = {};\nfor (const r of existing) {\n  const id = idOf(r.orgURL);\n  if (id) (slugsByDoc[id] = slugsByDoc[id] || []).push(r.slug);\n}\nconst hasLinks = existing.some(r => 'orgURL' in r);\nconst doneNames = new Set(existing.map(r => String(r.name || '').toLowerCase()));\n\nlet todo;\nif (REPLACE.length) {\n  const ids = preview ? [...REPLACE, ...CHECK_ONLY] : REPLACE;\n  todo = docs.filter(d => ids.includes(d.fileId)).map(d => {\n    const replace = REPLACE.includes(d.fileId);\n    return { ...d, replace, checkOnly: !replace, oldSlugs: replace ? (slugsByDoc[d.fileId] || []) : [] };\n  });\n} else if (ONLY.length) {\n  todo = docs.filter(d => ONLY.includes(d.fileId));\n} else {\n  todo = docs.filter(d => hasLinks ? !slugsByDoc[d.fileId] : !doneNames.has(String(d.name).toLowerCase()));\n  todo = todo.filter(d => !NEVER.includes(d.fileId));\n  // Test runs: take Docs from every folder in turn, so the sample is mixed.\n  if (limit > 0) {\n    const byFolder = {};\n    for (const d of todo) (byFolder[d.folderName] = byFolder[d.folderName] || []).push(d);\n    const queues = Object.values(byFolder);\n    const picked = [];\n    while (picked.length < limit && queues.some(q => q.length)) {\n      for (const q of queues) {\n        if (q.length && picked.length < limit) picked.push(q.shift());\n      }\n    }\n    todo = picked;\n  }\n}\nreturn todo.map(d => ({ json: { replace: false, oldSlugs: [], ...d } }));\n"
+      },
+      "name": "Choose recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Docs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.fileId }}",
+          "mode": "id"
+        },
+        "options": {
+          "googleFileConversion": {
+            "conversion": {
+              "docsToFormat": "text/plain"
+            }
+          }
+        }
+      },
+      "name": "Download as text",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2000,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "options": {}
+      },
+      "name": "Read text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Does this Doc hold one recipe or several?\n// A quick check first (headings and title). The AI is only asked when the Doc looks like it might hold several.\nconst MODEL = 'qwen3:8b';\nconst src = $('Loop Over Docs').first().json;\nconst text = ($json && typeof $json.data === 'string') ? $json.data : '';\nconst base = {\n  fileId: src.fileId, docName: src.name, folderName: src.folderName,\n  replace: !!src.replace, oldSlugs: src.oldSlugs || [], checkOnly: !!src.checkOnly\n};\nconst ONE = [{ name: '', title_in_document: '', kind: 'standalone', base_recipe: '' }];\n\nif (!text.trim()) {\n  return { json: { ...base, askAI: false, docText: '', readError: 'Could not download or read the document text', recipes: [] } };\n}\n\nconst lines = text.split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);\nconst ingredientHeadings = lines.filter(l => /^\\W*(base\\s+)?ingredients?\\b.{0,25}$/i.test(l)).length;\nconst directionHeadings = lines.filter(l => /^\\W*(directions|instructions|preparation|method)\\b.{0,25}$/i.test(l)).length;\nconst titleHint = /\\bways\\b|\\brecipes\\b|^\\s*\\d+\\s+[a-z]/i.test(src.name || '');\nconst maybeSeveral = ingredientHeadings >= 2 || directionHeadings >= 2 || titleHint;\n\nif (!maybeSeveral) {\n  return { json: { ...base, askAI: false, docText: text, recipes: ONE, checkedBy: 'headings' } };\n}\n\nconst schema = {\n  type: 'object',\n  properties: {\n    recipes: {\n      type: 'array',\n      items: {\n        type: 'object',\n        properties: {\n          name: { type: 'string' },\n          title_in_document: { type: 'string' },\n          kind: { type: 'string', enum: ['standalone', 'variation'] },\n          base_recipe: { type: 'string' }\n        },\n        required: ['name', 'title_in_document', 'kind', 'base_recipe']\n      }\n    }\n  },\n  required: ['recipes']\n};\n\nconst system = `You read family recipe documents and decide how many separate recipes each one contains.\n\nONE RECIPE (return exactly one entry):\n- A single dish, even if each of its parts has its own ingredients and directions: a sauce, glaze, frosting, ganache, mousse, crust, layers, filling, dough, dip, dressing or topping made for it or served with it.\n- If the document has steps that put the parts together (for example \"To Assemble\"), or its title names one dish and the sections are parts of it, it is ONE recipe.\n- A single dish with alternative methods (for example \"stovetop or microwave\", \"oven or slow cooker\").\n- Photo captions, tips, serving suggestions and nutrition info are NOT recipes.\n\nSEVERAL RECIPES (one entry each):\n- Different dishes collected in one document (for example \"6 Desserts\", \"Pancakes From Around The World\").\n- \"X Ways\" documents where each version or flavour is its own dish. Each version is one entry.\n- Two different recipes for the same dish (for example two cloud bread recipes). Each is one entry.\n- A basic recipe that is a full dish people eat on its own (for example plain cauliflower rice) AND is used by another recipe in the document: both are entries. Sauces, dips, frostings, doughs and layers never count as a dish on their own.\n\nFIELDS\n- name: the dish name in title case. For a version of an \"X Ways\" document use \"Base – Version\", for example \"Pita Chips – Cinnamon Sugar\". Every name must be different: two recipes for the same dish get names that say how they differ (for example \"Cloud Bread – Italian Herb\"), never a number.\n- title_in_document: the recipe's own heading exactly as it appears in the document text, so it can be found again. Copy it character for character. Never use a section heading like \"Ingredients\" or a credit line; if the recipe has no heading of its own, use \"\".\n- kind: \"variation\" if this version relies on shared ingredients or steps written once elsewhere in the document; otherwise \"standalone\".\n- base_recipe: for a variation, the heading of the shared part exactly as written (or \"\" if the shared part is at the top with no heading). For standalone, \"\".\n\nReturn only JSON matching the schema.`;\n\nconst user = `Document title: ${src.name}\n\nDocument text:\n${text}`;\n\nreturn {\n  json: {\n    ...base,\n    askAI: true,\n    docText: text,\n    headings: { ingredientHeadings, directionHeadings, titleHint },\n    body: {\n      model: MODEL,\n      stream: false,\n      think: true,\n      format: schema,\n      // Qwen's recommended thinking-mode settings. Very long Docs get a bigger context window.\n      options: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: text.length > 16000 ? 12288 : 8192, num_predict: 4096 },\n      messages: [\n        { role: 'system', content: system },\n        { role: 'user', content: user }\n      ]\n    }\n  }\n};\n"
+      },
+      "name": "Plan recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Several_recipes_possible_",
+              "leftValue": "={{ $json.askAI }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Several recipes possible?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "name": "Ask Ollama (list recipes)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2800,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's list of recipes in this Doc.\nconst plan = { ...$('Plan recipes').first().json };\ndelete plan.body;\nconst ONE = [{ name: '', title_in_document: '', kind: 'standalone', base_recipe: '' }];\n\nlet p = null;\nlet why = '';\ntry {\n  p = JSON.parse($json.message.content);\n} catch (e) {\n  why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n}\n\nlet recipes = (p && Array.isArray(p.recipes)) ? p.recipes.filter(r => r && String(r.name || '').trim()) : [];\nif (!recipes.length) {\n  // Couldn't tell: import the Doc as one recipe (like before) and flag it for review.\n  return { json: { ...plan, checkedBy: 'AI (failed)', listError: why || 'The AI returned no recipes', needsReview: true, recipes: ONE } };\n}\n\n// Safety rule: if the names only differ by cooking method (\"– Microwave\", \"– Stove-Top\"), it's ONE recipe.\nconst METHOD_WORDS = /\\b(microwave|stove\\s*-?\\s*top|stovetop|oven|slow\\s*cooker|crock\\s*-?\\s*pot|instant\\s*pot|pressure\\s*cooker|air\\s*fryer|method|version|for the)\\b/gi;\nconst core = n => String(n || '').replace(METHOD_WORDS, ' ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();\nif (recipes.length > 1 && core(recipes[0].name) && recipes.every(r => core(r.name) === core(recipes[0].name))) {\n  return { json: { ...plan, checkedBy: 'AI (alternative methods kept as one recipe)', aiFound: [core(recipes[0].name).replace(/\\b\\w/g, c => c.toUpperCase())], recipes: ONE } };\n}\n\n// Make sure every name is different.\nconst seen = new Set();\nrecipes = recipes.map(r => {\n  let name = String(r.name).trim();\n  let n = 2;\n  while (seen.has(name.toLowerCase())) name = `${String(r.name).trim()} (${n++})`;\n  seen.add(name.toLowerCase());\n  return {\n    name,\n    title_in_document: String(r.title_in_document || '').trim(),\n    kind: r.kind === 'variation' ? 'variation' : 'standalone',\n    base_recipe: String(r.base_recipe || '').trim()\n  };\n});\n\n// \"X Ways\" Docs: every name must say what the dish is. \"Vanilla Bean\" from \"Banana Ice Cream 4 Ways\"\n// becomes \"Banana Ice Cream – Vanilla Bean\"; \"Spicy Pita Chips\" already says it and stays as is.\nconst docTitle = String(plan.docName || '');\nif (/\\bways\\b/i.test(docTitle)) {\n  const base = docTitle\n    .replace(/[\"“”]/g, '')\n    .replace(/\\b(\\d+|two|three|four|five|six|seven|eight)\\s+ways\\b/ig, '')\n    .replace(/^[\\s\\-–:]+|[\\s\\-–:]+$/g, '')\n    .replace(/\\s{2,}/g, ' ').trim();\n  const last = (base.split(' ').pop() || '').toLowerCase();\n  const stem = last.endsWith('oes') ? last.slice(0, -2) : last.replace(/s$/, '');\n  if (base && stem.length >= 3) {\n    recipes = recipes.map(r => r.name.toLowerCase().includes(stem) ? r : { ...r, name: `${base} – ${r.name}` });\n  }\n}\n\nreturn {\n  json: {\n    ...plan,\n    checkedBy: 'AI',\n    aiFound: recipes.map(r => r.name),\n    recipes: recipes.length === 1 ? ONE : recipes\n  }\n};\n"
+      },
+      "name": "Read recipe list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One job per recipe. For Docs holding several recipes, each job gets only its own part of the text\n// (plus the shared base part for \"X Ways\" versions), so the AI isn't confused by the other recipes.\n\n// SKIP RECIPES: recipes inside multi-recipe Docs that are copies of a recipe kept elsewhere.\nconst SKIP_RECIPES = [\n  // Recipes inside multi-recipe Docs to leave out, e.g.\n  // { fileId: 'DOC_ID_HERE', match: /^pancakes$/i, why: 'copy of the Pancakes recipe kept in another Doc' },\n];\n\nconst BASE = 'http://your-server:9925';\n// Hidden characters (zero-width spaces, soft hyphens) can hide inside copied headings, so they're removed first.\nconst norm = s => String(s || '').normalize('NFKC').replace(/[\\u00AD\\u200B-\\u200D\\u2060\\uFEFF]/g, '').toLowerCase().replace(/[“”\"'‘’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();\nconst GENERIC = /^(ingredients?|directions|instructions|preparation|method|steps|notes?|recipe notes|filling|frosting|dough|topping|for later use)$/;\n\n// Returns { i: line number or -1, exact: true if the whole line matched }.\nfunction findLine(lines, title) {\n  const t = norm(title);\n  if (!t || GENERIC.test(t)) return { i: -1 };\n  const exact = [];\n  for (let i = 0; i < lines.length; i++) if (norm(lines[i]) === t) exact.push(i);\n  if (exact.length === 1) return { i: exact[0], exact: true };\n  // A heading repeated right below itself (a photo caption) still counts - use the first one.\n  if (exact.length > 1 && exact[exact.length - 1] - exact[0] <= 3) return { i: exact[0], exact: true };\n  if (exact.length > 1) return { i: -1 }; // a line that repeats across the Doc (like a credit line) can't mark a recipe\n  for (let i = 0; i < lines.length; i++) {\n    const raw = lines[i].replace(/[*#_\\\\]/g, '').trim();\n    const l = norm(raw);\n    // Loose match on heading-like lines only - not ingredient lines such as \"1 recipe cauliflower rice\".\n    if (!l || l.length > t.length + 25 || /^[\\d½¼¾⅓⅔⅛]/.test(raw) || /[.,:;]$/.test(raw)) continue;\n    if (l.includes(t) || (t.includes(l) && l.length >= t.length * 0.6)) return { i, exact: false };\n  }\n  return { i: -1 };\n}\nconst INGREDIENT_HEADING = /^\\W*(base\\s+)?ingredients?\\b.{0,25}$/i;\n\n// Names already in Mealie, to spot clashes (old versions being replaced in this run don't count).\nconst replacedSlugs = new Set($input.all().flatMap(i => i.json.oldSlugs || []));\nconst existingByName = {};\nfor (const r of ($('Get existing recipes').first().json.items || [])) {\n  if (!replacedSlugs.has(r.slug)) existingByName[norm(r.name)] = r;\n}\nconst usedInRun = {};\n\nconst jobs = [];\nfor (const d of $input.all().map(i => i.json)) {\n  const meta = {\n    fileId: d.fileId, docName: d.docName, folderName: d.folderName,\n    replace: !!d.replace, oldSlugs: d.oldSlugs || [], checkOnly: !!d.checkOnly,\n    checkedBy: d.checkedBy || '', aiFound: d.aiFound || [], listError: d.listError || '', needsReview: !!d.needsReview\n  };\n  if (d.readError) {\n    jobs.push({ json: { ...meta, jobIndex: 0, jobCount: 1, target: null, siblings: [], text: '', textScope: '', failedEarly: d.readError } });\n    continue;\n  }\n  const all = d.recipes || [];\n  if (all.length <= 1) {\n    jobs.push({ json: { ...meta, jobIndex: 0, jobCount: 1, target: null, siblings: [], text: d.docText, textScope: 'whole document' } });\n    continue;\n  }\n\n  // Find where each recipe starts: by its heading, or failing that by its name.\n  const lines = d.docText.split(/\\r?\\n/);\n  // Best match first: exact heading, exact name, loose heading, loose name.\n  const locate = r => {\n    const byTitle = findLine(lines, r.title_in_document);\n    const byName = findLine(lines, r.name);\n    const options = [\n      byTitle.exact && { i: byTitle.i, q: 4 }, byName.exact && { i: byName.i, q: 3 },\n      byTitle.i >= 0 && { i: byTitle.i, q: 2 }, byName.i >= 0 && { i: byName.i, q: 1 }\n    ].filter(Boolean);\n    return options[0] || { i: -1, q: 0 };\n  };\n  const hits = all.map(locate);\n  // If two recipes claim the same line, the better match keeps it (a tie means neither is reliable).\n  let starts = hits.map((h, idx) => {\n    if (h.i < 0) return -1;\n    const rivals = hits.filter((o, j) => j !== idx && o.i === h.i);\n    if (!rivals.length) return h.i;\n    return rivals.every(o => o.q < h.q) ? h.i : -1;\n  });\n  // A first recipe with no heading of its own (it starts right at the top of the Doc) begins on line 0.\n  if (starts[0] === -1 && starts.slice(1).some(s => s > 0)) starts[0] = 0;\n  const found = starts.filter(s => s >= 0);\n  const firstStart = found.length ? Math.min(...found) : lines.length;\n  const endAfter = s => { const later = found.filter(x => x > s); return later.length ? Math.min(...later) : lines.length; };\n  const section = s => lines.slice(s, endAfter(s)).join('\\n').trim();\n  const intro = lines.slice(0, firstStart).join('\\n').trim();\n\n  // Recipes to skip (copies kept elsewhere).\n  const skip = all.map(r => SKIP_RECIPES.find(x => x.fileId === d.fileId && x.match.test(r.name)));\n  const kept = all.filter((r, i) => !skip[i]);\n  const n = kept.length;\n  let k = 0;\n\n  all.forEach((orig, idx) => {\n    let r = orig;\n    if (skip[idx]) {\n      jobs.push({ json: { ...meta, skipped: true, skipWhy: skip[idx].why, target: r, jobIndex: -1, jobCount: n } });\n      return;\n    }\n    let text = d.docText;\n    let textScope = 'whole document';\n    const s = starts[idx];\n    if (s >= 0) {\n      const own = section(s);\n      // A \"version\" that has its own full ingredient list doesn't need the base recipe's text.\n      if (r.kind === 'variation' && own.split('\\n').some(l => INGREDIENT_HEADING.test(l.replace(/[*#_]/g, '').trim()))) r = { ...r, kind: 'standalone', base_recipe: '' };\n      const parts = [];\n      if (r.kind === 'variation') {\n        // Shared base: the intro at the top, plus the base section if it has its own heading.\n        if (intro) parts.push(intro);\n        if (r.base_recipe) {\n          const sib = all.findIndex(x => norm(x.title_in_document) === norm(r.base_recipe) || norm(x.name) === norm(r.base_recipe));\n          const b = sib >= 0 ? starts[sib] : findLine(lines, r.base_recipe).i;\n          if (b >= 0 && b >= firstStart && b !== s) parts.push(section(b));\n        }\n      }\n      parts.push(own);\n      // Only use the cut-down text if it looks like a real recipe part.\n      if (own.split('\\n').filter(l => l.trim()).length >= (r.kind === 'variation' ? 1 : 3)) {\n        text = parts.join('\\n\\n').trim();\n        textScope = r.kind === 'variation' ? 'own section + shared base' : 'own section';\n      }\n    }\n\n    // Name clash with a recipe already in Mealie, or with another Doc in this run?\n    let nameClash = null;\n    const key = norm(r.name);\n    if (existingByName[key]) {\n      const e = existingByName[key];\n      nameClash = { with: 'Mealie', name: e.name, link: `${BASE}/g/home/r/${e.slug}`, source: e.orgURL || '' };\n    } else if (usedInRun[key] && usedInRun[key] !== d.fileId) {\n      nameClash = { with: 'this run', name: r.name, source: `https://docs.google.com/document/d/${usedInRun[key]}/edit` };\n    }\n    if (!usedInRun[key]) usedInRun[key] = d.fileId;\n\n    // Tell the AI which recipe to take by the heading actually found in the text (or its name if none was found).\n    const foundHeading = s >= 0 ? lines[s].replace(/[*#_\\\\]/g, '').trim() : '';\n    const heading = foundHeading && !GENERIC.test(norm(foundHeading)) ? foundHeading : r.name;\n    jobs.push({ json: { ...meta, jobIndex: k++, jobCount: n, target: { ...r, title_in_document: heading }, siblings: kept.map(x => x.name), text, textScope, headingUsed: r.title_in_document, nameClash } });\n  });\n}\nreturn jobs;\n"
+      },
+      "name": "List recipe jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Preview_only_",
+              "leftValue": "={{ $('Settings').first().json.previewOnly === true || String($('Settings').first().json.previewOnly).toLowerCase() === 'true' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Preview only?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// PREVIEW: what the importer WOULD do. Nothing has been imported, changed or deleted.\nconst jobs = $input.all().map(i => i.json);\nconst docs = new Map();\nfor (const j of jobs) {\n  if (!docs.has(j.fileId)) docs.set(j.fileId, []);\n  docs.get(j.fileId).push(j);\n}\nconst rows = [];\nconst clashes = [];\nlet split = 0, recipesFromSplits = 0, single = 0, problems = 0, skippedCount = 0;\nfor (const all of docs.values()) {\n  const f = all[0];\n  if (f.failedEarly) { problems++; rows.push({ doc: f.docName, folder: f.folderName, result: 'PROBLEM', reason: f.failedEarly }); continue; }\n  const js = all.filter(j => !j.skipped);\n  const skipped = all.filter(j => j.skipped);\n  skippedCount += skipped.length;\n  const multi = js.length > 1 || skipped.length > 0;\n  if (multi) { split++; recipesFromSplits += js.length; } else single++;\n  if (f.listError) problems++;\n  const notFound = js.filter(j => j.textScope === 'whole document');\n  for (const j of js.filter(j => j.nameClash)) clashes.push({\n    CLASH: j.target.name, doc: f.docName,\n    clashesWith: j.nameClash.with === 'Mealie' ? `recipe already in Mealie: ${j.nameClash.link}` : 'a recipe from another Doc in this run',\n    otherSource: j.nameClash.source\n  });\n  rows.push({\n    doc: f.docName,\n    folder: f.folderName,\n    result: multi ? `split into ${js.length} recipe${js.length === 1 ? '' : 's'}` : 'stays one recipe',\n    recipes: multi ? js.map(j => `${j.target.name}${j.target.kind === 'variation' ? ' (version)' : ''}`).join(' | ') : (f.aiFound[0] || ''),\n    ...(skipped.length ? { skipped: skipped.map(j => `${j.target.name} (${j.skipWhy})`).join(' | ') } : {}),\n    textCut: multi ? `${js.length - notFound.length} of ${js.length} found their own section` : '',\n    ...(multi && notFound.length ? { headingsNotFound: notFound.map(j => `${j.target.name} [AI gave heading: \"${j.headingUsed}\"]`).join(' | ') } : {}),\n    checkedBy: f.checkedBy,\n    willReplace: f.replace ? `yes (${f.oldSlugs.length} current Mealie version${f.oldSlugs.length === 1 ? '' : 's'} would be deleted)` : 'no',\n    ...(f.listError ? { reason: f.listError } : {})\n  });\n}\nreturn [\n  { json: { summary: `PREVIEW (nothing imported or deleted): ${docs.size} Docs checked - ${split} would be split into ${recipesFromSplits} recipes, ${single} stay as one recipe` +\n    `${skippedCount ? `, ${skippedCount} copies skipped` : ''}${clashes.length ? `, ${clashes.length} name clashes (the AI will pick a more descriptive name)` : ''}${problems ? `, ${problems} had a problem` : ''}` } },\n  ...rows.map(r => ({ json: r })),\n  ...clashes.map(c => ({ json: c }))\n];\n"
+      },
+      "name": "Split preview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        -350
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Recipes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2400,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the AI request for ONE recipe (a whole Doc, or one recipe out of a Doc that holds several).\nconst MODEL = 'qwen3:8b';\nconst job = { ...$json };\nconst text = job.text || '';\ndelete job.text;\nif (job.skipped) return { json: { ready: false, ...job } };\nif (job.failedEarly || !text.trim()) {\n  return { json: { ready: false, ...job, error: job.failedEarly || 'Could not download or read the document text' } };\n}\n\nconst MAIN = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood','Eggs','Beans & Lentils','Pasta','Rice','Potatoes','Vegetarian'];\nconst METHOD = ['Crock-Pot','Pressure Cooker','Oven-Baked','Stovetop','Grill/BBQ','Air Fryer','No-Cook','One-Pot','Sheet Pan','Make-Ahead/Freezer'];\nconst MEAL = ['Breakfast','Lunch','Dinner','Side Dish','Appetizer/Snack','Soup & Stew','Salad','Sandwich/Wrap','Dessert','Bread & Baking','Sauce/Gravy/Dressing','Drink'];\nconst OCCASION = ['Holiday','Christmas','Thanksgiving','Easter','Crowd/Potluck'];\n\nconst list = (values) => ({ type: 'array', items: { type: 'string', enum: values } });\n\nconst schema = {\n  type: 'object',\n  properties: {\n    name: { type: 'string' },\n    description: { type: 'string' },\n    servings: { type: 'number' },\n    servings_reason: { type: 'string' },\n    prep_time: { type: 'string' },\n    cook_time: { type: 'string' },\n    ingredients: {\n      type: 'array',\n      items: {\n        type: 'object',\n        properties: { section: { type: 'string' }, text: { type: 'string' } },\n        required: ['section', 'text']\n      }\n    },\n    instructions: { type: 'array', items: { type: 'string' } },\n    notes: { type: 'string' },\n    main_ingredients: list(MAIN),\n    cooking_methods: list(METHOD),\n    meal_types: list(MEAL),\n    occasions: list(OCCASION),\n    quick: { type: 'boolean' },\n    suggested_tags: { type: 'array', items: { type: 'string' } }\n  },\n  required: ['name','description','servings','servings_reason','prep_time','cook_time','ingredients','instructions','notes','main_ingredients','cooking_methods','meal_types','occasions','quick','suggested_tags']\n};\n\nconst system = `You convert family recipe documents into structured data.\n\nCOPYING\n- Copy ingredients and instructions faithfully. Never invent ingredients, never change amounts or units.\n- ingredients: one entry per ingredient line, text exactly as written. If the recipe has a sub-section (for example a separate glaze or sauce), put that sub-section name in \"section\"; otherwise \"\".\n- instructions: one entry per step, in order, without bullet symbols.\n- name: the recipe title in normal title case. Use the document title if the text has none.\n- description: one short, plain sentence describing the dish.\n- notes: any notes or tips from the document, otherwise \"\".\n\nSERVINGS AND TIMES\n- servings: the number of adult servings. If the recipe says how many it serves or makes, use that. Otherwise estimate realistically from the quantities (a whole 7-9 lb ham feeds far more than a casserole does).\n- servings_reason: one short phrase explaining the number (for example \"8 tortillas makes 8 burritos\" or \"stated in recipe\").\n- prep_time and cook_time: copy if stated, otherwise estimate from the instructions (for example \"5 hours\"). \"\" only if there is no way to tell.\n\nTAGS - pick from each list only what clearly applies. Definitions:\n- main_ingredients: the main protein or base of the dish. \"Vegetarian\" ONLY if the dish has no meat, poultry, fish or seafood at all.\n- cooking_methods: how it is cooked. \"Oven-Baked\" = cooked or baked in the oven. \"Crock-Pot\" = slow cooker. \"Make-Ahead/Freezer\" = the recipe says it can be made ahead or frozen.\n- meal_types: what kind of dish it is.\n  - \"Dinner\" = a main course. \"Side Dish\" = served alongside a main, never the main itself. \"Appetizer/Snack\" = finger food or starters; for side dishes vs appetizers pick whichever fits best.\n  - \"Dessert\" = a sweet dish eaten after a meal (cakes, pies, cookies, puddings). Never use it for savoury dishes.\n  - \"Bread & Baking\" = recipes whose result IS a bread or baked good (loaves, buns, muffins, biscuits, scones). Do NOT use it just because something goes in the oven; that is \"Oven-Baked\".\n  - \"Sandwich/Wrap\" includes burritos, wraps and sandwiches.\n- occasions: only if the recipe itself points to that occasion.\n- quick: true only if prep plus cook time is clearly 30 minutes or less.\n- suggested_tags: only if an important category is clearly missing from all lists, suggest a short new tag; otherwise [].\n\nReturn only JSON matching the schema.`;\n\nlet task = '';\nif (job.target) {\n  const t = job.target;\n  task = (job.jobCount > 1\n      ? `\\n\\nTASK: This document contains ${job.jobCount} separate recipes (${job.siblings.join('; ')}). Extract ONLY the recipe \"${t.title_in_document || t.name}\" and ignore the others.`\n      : `\\n\\nTASK: Extract ONLY the recipe \"${t.title_in_document || t.name}\" and ignore anything else in the text.`) +\n    (t.kind === 'variation'\n      ? ` It is one version of a shared base recipe${t.base_recipe ? ` (\"${t.base_recipe}\")` : ''}: include the base ingredients and steps it needs, plus this version's own ingredients and steps, so the recipe is complete on its own.`\n      : '') +\n    (job.nameClash\n      ? ` A different recipe is already called \"${job.nameClash.name}\", so give this one a more descriptive name that tells it apart (for example by its main ingredient or style), not a number.`\n      : ` Name it exactly \"${t.name}\".`) +\n    ` The description, servings, times and tags must describe this recipe only.`;\n}\n\nconst user = `Document title: ${job.docName}\nFolder it was filed in: ${job.folderName}\n\n${job.textScope === 'whole document' ? 'Document text' : 'Text (the part of the document for this recipe)'}:\n${text}${task}`;\n\nreturn {\n  json: {\n    ready: true,\n    job,\n    docText: text,\n    body: {\n      model: MODEL,\n      stream: false,\n      think: true,\n      format: schema,\n      // Qwen's recommended settings for thinking mode (temperature 0 can make it loop endlessly).\n      // num_ctx: room for long recipes plus the thinking. num_predict: hard cap so a runaway answer stops early.\n      options: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 6144 },\n      messages: [\n        { role: 'system', content: system },\n        { role: 'user', content: user }\n      ]\n    }\n  }\n};\n"
+      },
+      "name": "Build Ollama request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Ready_for_AI_",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ready for AI?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "name": "Ask Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        -200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's answer for this recipe.\nconst src = $('Build Ollama request').first().json;\nconst job = src.job;\nlet p;\ntry {\n  p = JSON.parse($json.message.content);\n} catch (e) {\n  // Explain why, so failures can be diagnosed from the Final report.\n  let why = 'Could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n  else if ($json.done_reason) why += ` - AI stopped with reason: ${$json.done_reason}`;\n  const content = $json.message ? String($json.message.content || '') : '';\n  return { json: { ...job, error: why, outputLength: content.length, outputEnd: content.slice(-200) } };\n}\n\nconst text = src.docText || '';\n\nfunction chooseName() {\n  if (!job.target) return p.name;\n  if (!job.nameClash) return job.target.name;\n  const aiName = String(p.name || '').trim();\n  const clash = job.nameClash.name.toLowerCase();\n  return aiName && aiName.toLowerCase() !== clash ? aiName : job.target.name;\n}\n\n// Servings count as \"stated\" only if the text itself gives a number, like \"Serves 6\", \"Servings: 4\", \"Yield: 12\" or \"Makes 24\".\n// (Phrases like \"before serving\" or \"To Serve\" don't count.)\nconst servingsStated = /\\b(serves|servings|yield|yields)\\s*[:\\-]?\\s*(about\\s+)?\\d/i.test(text) || /\\bmakes\\s+(about\\s+)?\\d/i.test(text);\n// Same for times.\nconst timesStated = /\\b(prep|cook|cooking|total)\\s*time\\b/i.test(text);\n\n// Combine the tag lists.\nlet tags = [...(p.main_ingredients || []), ...(p.cooking_methods || []), ...(p.meal_types || []), ...(p.occasions || [])];\nif (p.quick) tags.push('Quick (30 min or less)');\n\n// Safety rules for contradictions the AI sometimes makes.\nconst MEATS = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood'];\nconst hasMeat = tags.some(t => MEATS.includes(t));\nif (hasMeat) tags = tags.filter(t => t !== 'Vegetarian' && t !== 'Dessert');\ntags = [...new Set(tags)];\n\nreturn {\n  json: {\n    ...job,\n    // Recipes split out of a multi-recipe Doc keep the name chosen when the Doc was split,\n    // unless that name was already taken - then the AI's more descriptive name is used.\n    name: chooseName(),\n    description: p.description,\n    servings: p.servings,\n    servings_estimated: !servingsStated,\n    servings_reason: (!servingsStated && /stated/i.test(p.servings_reason || '')) ? 'Not stated in recipe; estimated by AI' : p.servings_reason,\n    prep_time: p.prep_time,\n    cook_time: p.cook_time,\n    times_estimated: !timesStated,\n    ingredients: p.ingredients,\n    instructions: p.instructions,\n    notes: p.notes,\n    tags,\n    suggested_tags: p.suggested_tags || [],\n    retried: false\n  }\n};\n"
+      },
+      "name": "Read parsed recipe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Parsed_OK_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Parsed OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3400,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The first attempt (with thinking) failed. Try once more without thinking,\n// using Qwen's recommended settings for non-thinking mode.\nconst first = $('Build Ollama request').first().json;\nconst body = JSON.parse(JSON.stringify(first.body));\nbody.think = false;\nbody.options = { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, num_ctx: 8192, num_predict: 4096 };\nreturn { json: { firstError: $json.error || 'unknown', body } };\n"
+      },
+      "name": "Build retry request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3600,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "name": "Ask Ollama (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3800,
+        -100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the AI's answer from the second attempt (without thinking).\nconst src = $('Build Ollama request').first().json;\nconst job = src.job;\nlet p;\ntry {\n  p = JSON.parse($json.message.content);\n} catch (e) {\n  // Explain why, so failures can be diagnosed from the Final report.\n  let why = 'Retry without thinking also failed: could not read the AI output';\n  if ($json.error) why += ` - request failed: ${typeof $json.error === 'string' ? $json.error : ($json.error.message || JSON.stringify($json.error))}`;\n  else if ($json.done_reason === 'length') why += ' - the AI ran out of room before finishing (cut off)';\n  else if ($json.done_reason) why += ` - AI stopped with reason: ${$json.done_reason}`;\n  const content = $json.message ? String($json.message.content || '') : '';\n  return { json: { ...job, error: why + ' | First attempt: ' + $('Build retry request').first().json.firstError, outputLength: content.length, outputEnd: content.slice(-200) } };\n}\n\nconst text = src.docText || '';\n\nfunction chooseName() {\n  if (!job.target) return p.name;\n  if (!job.nameClash) return job.target.name;\n  const aiName = String(p.name || '').trim();\n  const clash = job.nameClash.name.toLowerCase();\n  return aiName && aiName.toLowerCase() !== clash ? aiName : job.target.name;\n}\n\n// Servings count as \"stated\" only if the text itself gives a number, like \"Serves 6\", \"Servings: 4\", \"Yield: 12\" or \"Makes 24\".\n// (Phrases like \"before serving\" or \"To Serve\" don't count.)\nconst servingsStated = /\\b(serves|servings|yield|yields)\\s*[:\\-]?\\s*(about\\s+)?\\d/i.test(text) || /\\bmakes\\s+(about\\s+)?\\d/i.test(text);\n// Same for times.\nconst timesStated = /\\b(prep|cook|cooking|total)\\s*time\\b/i.test(text);\n\n// Combine the tag lists.\nlet tags = [...(p.main_ingredients || []), ...(p.cooking_methods || []), ...(p.meal_types || []), ...(p.occasions || [])];\nif (p.quick) tags.push('Quick (30 min or less)');\n\n// Safety rules for contradictions the AI sometimes makes.\nconst MEATS = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood'];\nconst hasMeat = tags.some(t => MEATS.includes(t));\nif (hasMeat) tags = tags.filter(t => t !== 'Vegetarian' && t !== 'Dessert');\ntags = [...new Set(tags)];\n\nreturn {\n  json: {\n    ...job,\n    // Recipes split out of a multi-recipe Doc keep the name chosen when the Doc was split,\n    // unless that name was already taken - then the AI's more descriptive name is used.\n    name: chooseName(),\n    description: p.description,\n    servings: p.servings,\n    servings_estimated: !servingsStated,\n    servings_reason: (!servingsStated && /stated/i.test(p.servings_reason || '')) ? 'Not stated in recipe; estimated by AI' : p.servings_reason,\n    prep_time: p.prep_time,\n    cook_time: p.cook_time,\n    times_estimated: !timesStated,\n    ingredients: p.ingredients,\n    instructions: p.instructions,\n    notes: p.notes,\n    tags,\n    suggested_tags: p.suggested_tags || [],\n    retried: true\n  }\n};\n"
+      },
+      "name": "Read parsed recipe (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4000,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Parsed_OK___retry_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Parsed OK? (retry)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4200,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Put the recipes back together by Doc. A Doc is only saved if EVERY recipe in it was read successfully,\n// so a half-split Doc never replaces the version already in Mealie.\nconst byDoc = new Map();\n// Preview-check Docs are only ever used to test the AI - never saved.\nfor (const r of $input.all().map(i => i.json).filter(r => !r.skipped && !r.checkOnly)) {\n  if (!byDoc.has(r.fileId)) byDoc.set(r.fileId, []);\n  byDoc.get(r.fileId).push(r);\n}\n// Safety net: no two recipes in this run may get the same name (Mealie refuses duplicates).\nconst used = new Set();\nreturn [...byDoc.values()].map(rs => {\n  rs.sort((a, b) => a.jobIndex - b.jobIndex);\n  for (const r of rs) {\n    if (r.error || !r.name) continue;\n    let name = String(r.name).trim();\n    if (used.has(name.toLowerCase())) name = `${name} (${r.docName})`;\n    used.add(name.toLowerCase());\n    r.name = name;\n  }\n  const f = rs[0];\n  const failures = rs.filter(r => r.error);\n  return {\n    json: {\n      fileId: f.fileId, docName: f.docName, folderName: f.folderName,\n      replace: !!f.replace, oldSlugs: f.oldSlugs || [],\n      ok: failures.length === 0,\n      failures: failures.map(r => ({ recipe: (r.target && r.target.name) || r.docName, reason: r.error, outputEnd: r.outputEnd || '' })),\n      recipes: rs\n    }\n  };\n});\n"
+      },
+      "name": "Group by Doc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        -450
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Docs to Save",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2800,
+        -450
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once at the end with every recipe's result.\nconst results = $input.all().map(i => i.json);\nconst imported = results.filter(r => r.status === 'imported');\nconst failed = results.filter(r => r.status !== 'imported');\nconst replaced = results.reduce((s, r) => s + (r.replacedOld || 0), 0);\n\nconst splits = new Map();\nfor (const r of imported.filter(r => r.splitFrom)) {\n  if (!splits.has(r.splitFrom)) splits.set(r.splitFrom, []);\n  splits.get(r.splitFrom).push(r.recipe);\n}\n\nreturn [\n  { json: { summary: `${imported.length} imported (${imported.filter(r => r.retried).length} of them on the retry without thinking), ${failed.length} failed` +\n    (splits.size ? `; ${splits.size} Docs were split into ${[...splits.values()].reduce((s, a) => s + a.length, 0)} recipes` : '') +\n    (replaced ? `; ${replaced} old Mealie versions deleted and replaced` : '') } },\n  ...[...splits.entries()].map(([doc, names]) => ({ json: { SPLIT: doc, into: `${names.length} recipes`, recipes: names.join(' | ') } })),\n  ...failed.map(f => ({ json: { FAILED: f.recipe, doc: f.doc, folder: f.folder, reason: f.reason, link: f.link || '', fileId: f.fileId } }))\n];\n"
+      },
+      "name": "Final report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        -650
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn one Doc's recipe(s) into what Mealie expects: tags, ingredients, steps, notes.\nconst d = $json;\nif (!d.ok) return { json: { save: false, fileId: d.fileId, docName: d.docName, folderName: d.folderName, oldSlugs: d.oldSlugs, failures: d.failures } };\n\nconst tagItems = $('Get tag list').first().json.items || [];\nconst tagByName = Object.fromEntries(tagItems.map(t => [t.name.toLowerCase(), t]));\n\n// Old Drive folders -> tags. \"Side Dishes/Appetizers\" is left to the AI.\nfunction folderTag(folder) {\n  const f = (folder || '').toLowerCase();\n  if (f.startsWith('crockpot')) return 'Crock-Pot';\n  if (f.startsWith('chicken')) return 'Chicken';\n  if (f.startsWith('ground beef')) return 'Ground Beef';\n  if (f.startsWith('sausage')) return 'Sausage';\n  if (f.startsWith('turkey')) return 'Turkey';\n  if (f.startsWith('dessert')) return 'Dessert';\n  if (f.startsWith('breakfast')) return 'Breakfast';\n  if (f.startsWith('bread')) return 'Bread & Baking';\n  return null;\n}\n\n// TAG SAFETY CHECK (same rules as the tag cleanup workflow): each of these tags must be backed up by the recipe itself.\n// Main ingredients are checked against the ingredient list and recipe name only.\nconst INGREDIENT_RULES = {\n  'Chicken': /chicken/,\n  'Beef': /\\bbeef\\b|steak|sirloin|brisket|\\bchuck\\b|\\bveal\\b/,\n  'Ground Beef': /ground beef|hamburger|minced beef|lean beef|ground chuck/,\n  'Pork': /\\bpork\\b|\\bham\\b|bacon|sausage|chorizo|prosciutto|pancetta|\\blard\\b|pepperoni|salami|kielbasa|bratwurst|\\bribs?\\b/,\n  'Ham': /\\bham\\b|prosciutto|gammon/,\n  'Bacon': /bacon|pancetta/,\n  'Sausage': /sausage|chorizo|kielbasa|bratwurst|pepperoni|salami|hot dog|wiener|frank(furter)?s?\\b/,\n  'Turkey': /turkey/,\n  'Lamb': /\\blamb\\b|mutton/,\n  'Fish': /\\bfish\\b|salmon|tuna|\\bcod\\b|haddock|tilapia|halibut|trout|\\bsole\\b|pollock|anchov|sardine|mackerel|perch|pickerel|walleye/,\n  'Seafood': /seafood|shrimp|prawn|\\bcrab|lobster|scallop|\\bclams?\\b|mussel|oyster|squid|calamari/,\n  'Beans & Lentils': /\\bbeans?\\b|lentil|chickpea|garbanzo|split pea/,\n  'Pasta': /pasta|spaghetti|macaroni|noodle|penne|lasagn|fettuccin|linguin|rigatoni|rotini|fusilli|\\borzo\\b|ravioli|tortellini|\\bshells\\b|elbow/,\n  'Rice': /\\brice\\b/,\n  'Potatoes': /potato|tater|hash brown|\\bfries\\b/,\n  'Eggs': /\\beggs?\\b|yolks?|egg whites?|egg substitute/\n};\n// Cooking methods are checked against the whole recipe (ingredients, steps, notes, name, old folder name).\nconst METHOD_RULES = {\n  'Crock-Pot': /crock|slow cook|slow-cook/,\n  'Pressure Cooker': /pressure cook|instant pot|instapot/,\n  'Air Fryer': /air fr(y|ier|yer)/,\n  'Grill/BBQ': /grill|bbq|barbe?cue/,\n  'Oven-Baked': /\\boven\\b|\\bbak(e|ed|ing)\\b|broil|\\broast|°|degree/\n};\nconst MEAT = /chicken|\\bbeef\\b|steak|\\bpork\\b|\\bham\\b|bacon|sausage|chorizo|prosciutto|pancetta|\\blard\\b|pepperoni|salami|turkey|\\blamb\\b|\\bfish\\b|salmon|tuna|shrimp|prawn|\\bcrab|lobster|scallop|\\bclams?\\b|mussel|oyster|anchov/;\n\n// Names already used in Mealie (not counting the old versions this run is replacing).\nconst old = new Set(d.oldSlugs || []);\nconst taken = new Set(($('Get existing recipes').first().json.items || [])\n  .filter(r => !old.has(r.slug)).map(r => String(r.name || '').toLowerCase().trim()));\n\nconst n = d.recipes.length;\nconst multi = n > 1;\nconst driveUrl = `https://docs.google.com/document/d/${d.fileId}/edit`;\n\nconst payloads = d.recipes.map((r, idx) => {\n  // Name: if it's already taken by a different recipe, add the Doc title to tell them apart.\n  let name = String(r.name || d.docName).trim();\n  if (taken.has(name.toLowerCase())) name = `${name} (${d.docName})`;\n  let k = 2;\n  const baseName = name;\n  while (taken.has(name.toLowerCase())) name = `${baseName} ${k++}`;\n  taken.add(name.toLowerCase());\n\n  // Ingredients: a section name only on the first ingredient of each section.\n  let lastSection = '';\n  const recipeIngredient = (r.ingredients || []).map(ing => {\n    let section = (ing.section || '').trim();\n    if (/^ingredients?:?$/i.test(section)) section = '';\n    const title = section && section !== lastSection ? section : '';\n    lastSection = section;\n    return { title, note: ing.text, originalText: ing.text, quantity: 0, unit: null, food: null, disableAmount: true };\n  });\n  const recipeInstructions = (r.instructions || []).map(text => ({ title: '', text, ingredientReferences: [] }));\n  const sourceText = multi\n    ? `Imported from Google Drive (${d.folderName}), Doc \"${d.docName}\" (recipe ${idx + 1} of ${n}): ${driveUrl}`\n    : `Imported from Google Drive (${d.folderName}): ${driveUrl}`;\n\n  // Tags from the AI, the old folder, and the automatic ones.\n  let names = [...(r.tags || [])];\n  const ft = folderTag(d.folderName);\n  if (ft) names.push(ft);\n  names = [...new Set(names)];\n\n  // Safety check.\n  const ingText = [name, ...(r.ingredients || []).map(i => i.text || '')].join('\\n').toLowerCase();\n  const allText = [ingText, ...(r.instructions || []), r.notes || '', sourceText].join('\\n').toLowerCase();\n  const removed = [];\n  names = names.filter(t => {\n    const ir = INGREDIENT_RULES[t];\n    const mr = METHOD_RULES[t];\n    // Turkey: recipes from the Turkey Meals folder (stuffing, gravy, sides) keep the tag.\n    const evidence = t === 'Turkey' ? ingText + '\\n' + sourceText.toLowerCase() : ingText;\n    let keep = true;\n    if (ir && !ir.test(evidence)) keep = false;\n    else if (mr && !mr.test(allText)) keep = false;\n    else if (t === 'Vegetarian' && MEAT.test(ingText)) keep = false;\n    if (!keep) removed.push(t);\n    return keep;\n  });\n\n  // A dish with meat in it isn't a dessert (this also covers the Desserts folder tag on savoury snacks).\n  const MEAT_TAGS = ['Chicken','Beef','Ground Beef','Pork','Ham','Bacon','Sausage','Turkey','Lamb','Fish','Seafood'];\n  if (names.includes('Dessert') && names.some(t => MEAT_TAGS.includes(t))) { names = names.filter(t => t !== 'Dessert'); removed.push('Dessert'); }\n\n  if (r.servings_estimated) names.push('Servings Estimated');\n  const noSteps = !(r.instructions || []).length;\n  if ((r.suggested_tags || []).length || r.needsReview || noSteps) names.push('Needs Review');\n  const missing = [];\n  const tags = [];\n  for (const t of [...new Set(names)]) {\n    const found = tagByName[t.toLowerCase()];\n    if (found) tags.push({ id: found.id, name: found.name, slug: found.slug });\n    else missing.push(t);\n  }\n\n  // Notes: original notes, plus what was estimated or should be checked, plus where it came from.\n  const notes = [];\n  if (r.notes) notes.push({ title: 'Notes', text: r.notes });\n  const est = [];\n  if (noSteps) est.push('No steps found in the Doc - the recipe may be incomplete.');\n  if (r.servings_estimated) est.push(`Servings (${r.servings}) estimated by AI: ${r.servings_reason}`);\n  if (r.times_estimated) est.push('Prep and cook times estimated by AI.');\n  if (multi) est.push(`Split out by AI from a Doc holding ${n} recipes; check it took the right ingredients and steps.`);\n  if (r.listError) est.push(`Could not check whether this Doc holds more than one recipe (${r.listError}); imported as one recipe.`);\n  if ((r.suggested_tags || []).length) est.push(`AI suggested new tag(s): ${r.suggested_tags.join(', ')}`);\n  if (removed.length) est.push(`Tags removed by the safety check (not backed up by the recipe): ${removed.join(', ')}`);\n  if (r.retried) est.push('Processed on a second attempt without AI thinking; tags may be less complete.');\n  if (missing.length) est.push(`Tags not found in Mealie: ${missing.join(', ')}`);\n  if (est.length) notes.push({ title: 'Estimated / to check', text: est.join('\\n') });\n  notes.push({ title: 'Source', text: sourceText });\n\n  return {\n    retried: !!r.retried,\n    payload: {\n      name,\n      description: r.description,\n      recipeServings: r.servings,\n      recipeYield: r.servings ? `${r.servings} servings` : '',\n      prepTime: r.prep_time,\n      cookTime: r.cook_time,\n      recipeIngredient,\n      recipeInstructions,\n      notes,\n      tags,\n      orgURL: driveUrl,\n      extras: { drive_file_id: d.fileId }\n    }\n  };\n});\n\nreturn {\n  json: {\n    save: true,\n    fileId: d.fileId, docName: d.docName, folderName: d.folderName,\n    oldSlugs: d.oldSlugs || [],\n    hasOld: (d.oldSlugs || []).length > 0,\n    multi,\n    payloads\n  }\n};\n"
+      },
+      "name": "Prepare Mealie recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Save_this_Doc_",
+              "leftValue": "={{ $json.save }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save this Doc?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Replace_old_version_",
+              "leftValue": "={{ $json.hasOld }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Replace old version?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3400,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per old Mealie version of this Doc, to be deleted before the new recipe(s) are saved.\nconst d = $json;\nreturn (d.oldSlugs || []).map(slug => ({ json: { slug } }));\n"
+      },
+      "name": "Old versions to delete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3600,
+        -600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          }
+        }
+      },
+      "name": "Delete old version",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3800,
+        -600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per recipe to create. (Arrives either straight from \"Replace old version?\" or after the delete step.)\nconst doc = $('Prepare Mealie recipes').first().json;\nconst cameFromDelete = !$input.first().json.payloads;\nconst deleteProblems = [];\nif (cameFromDelete) {\n  $input.all().forEach((i, k) => {\n    if (i.json.error) deleteProblems.push(`Could not delete the old version (${doc.oldSlugs[k]}): ${typeof i.json.error === 'string' ? i.json.error : JSON.stringify(i.json.error)}`);\n  });\n}\nreturn doc.payloads.map((p, k) => ({\n  json: {\n    fileId: doc.fileId, docName: doc.docName, folderName: doc.folderName,\n    multi: doc.multi, index: k, retried: p.retried, payload: p.payload,\n    deleted: cameFromDelete ? doc.oldSlugs.length - deleteProblems.length : 0,\n    deleteProblems: k === 0 ? deleteProblems : []\n  }\n}));\n"
+      },
+      "name": "One item per recipe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4000,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:9925/api/recipes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.payload.name }) }}"
+      },
+      "name": "Create recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4200,
+        -500
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the new recipes' addresses, and for Docs that held several recipes, add a \"Related recipes\"\n// note to each one with links to the others from the same Doc.\nconst BASE = 'http://your-server:9925';\nconst reqs = $('One item per recipe').all().map(i => i.json);\nconst res = $input.all().map(i => i.json);\n\nconst made = reqs.map((r, k) => {\n  const out = res[k] || {};\n  const err = out.error;\n  const slug = err ? '' : String(out.data || '').replace(/\"/g, '').trim();\n  return { ...r, slug, createError: err ? (typeof err === 'string' ? err : JSON.stringify(err)) : (slug ? '' : 'Mealie did not return a recipe') };\n});\n\nreturn made.map(m => {\n  const payload = JSON.parse(JSON.stringify(m.payload));\n  if (m.multi) {\n    const lines = made.filter(o => o !== m).map(o => o.slug ? `- [${o.payload.name}](${BASE}/g/home/r/${o.slug})` : `- ${o.payload.name}`);\n    const at = payload.notes.findIndex(x => x.title === 'Source');\n    payload.notes.splice(at >= 0 ? at : payload.notes.length, 0, { title: 'Related recipes', text: `From the same Doc, \"${m.docName}\":\\n${lines.join('\\n')}` });\n  }\n  // A recipe that couldn't be created gets a harmless \"read\" request instead of an update in the next node.\n  return { json: { ...m, payload, method: m.slug ? 'PATCH' : 'GET', url: m.slug ? `${BASE}/api/recipes/${m.slug}` : `${BASE}/api/app/about` } };\n});\n"
+      },
+      "name": "Add cross-links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      },
+      "name": "Fill in recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4600,
+        -500
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One result line per recipe from this Doc.\nconst made = $('Add cross-links').all().map(i => i.json);\nconst res = $input.all().map(i => i.json);\nreturn made.map((m, k) => {\n  const fillErr = m.slug && res[k] && res[k].error ? (typeof res[k].error === 'string' ? res[k].error : JSON.stringify(res[k].error)) : '';\n  const ok = !!m.slug && !fillErr;\n  const reasons = [...(m.deleteProblems || [])];\n  if (m.createError) reasons.push(m.createError);\n  if (fillErr) reasons.push(`${fillErr} (an empty recipe may have been created; check the link)`);\n  return {\n    json: {\n      status: ok ? 'imported' : 'failed',\n      retried: !!m.retried,\n      recipe: m.payload.name,\n      doc: m.docName,\n      folder: m.folderName,\n      splitFrom: m.multi ? m.docName : '',\n      replacedOld: m.index === 0 ? m.deleted : 0,\n      tags: (m.payload.tags || []).map(t => t.name).join(', '),\n      link: m.slug ? `http://your-server:9925/g/home/r/${m.slug}` : '',\n      reason: reasons.join(' | '),\n      fileId: m.fileId\n    }\n  };\n});\n"
+      },
+      "name": "Record result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        -500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The AI step failed for at least one recipe in this Doc, so nothing from it was saved\n// (and an old version, if there is one, was left alone).\nconst d = $json;\nreturn (d.failures || []).map(f => ({\n  json: {\n    status: 'failed',\n    recipe: f.recipe,\n    doc: d.docName,\n    folder: d.folderName,\n    reason: f.reason + ((d.oldSlugs || []).length ? ' | Nothing saved; the current Mealie version was kept.' : ''),\n    outputEnd: f.outputEnd || '',\n    fileId: d.fileId\n  }\n}));\n"
+      },
+      "name": "Record failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3400,
+        -300
+      ]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "List subfolders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List subfolders": {
+      "main": [
+        [
+          {
+            "node": "Build folder list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build folder list": {
+      "main": [
+        [
+          {
+            "node": "List recipe files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List recipe files": {
+      "main": [
+        [
+          {
+            "node": "Attach folder names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach folder names": {
+      "main": [
+        [
+          {
+            "node": "Get existing recipes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Skipped non-Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get existing recipes": {
+      "main": [
+        [
+          {
+            "node": "Get tag list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get tag list": {
+      "main": [
+        [
+          {
+            "node": "Choose recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose recipes": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Docs": {
+      "main": [
+        [
+          {
+            "node": "List recipe jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download as text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download as text": {
+      "main": [
+        [
+          {
+            "node": "Read text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read text": {
+      "main": [
+        [
+          {
+            "node": "Plan recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan recipes": {
+      "main": [
+        [
+          {
+            "node": "Several recipes possible?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Several recipes possible?": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (list recipes)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (list recipes)": {
+      "main": [
+        [
+          {
+            "node": "Read recipe list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recipe list": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List recipe jobs": {
+      "main": [
+        [
+          {
+            "node": "Preview only?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preview only?": {
+      "main": [
+        [
+          {
+            "node": "Split preview",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Recipes": {
+      "main": [
+        [
+          {
+            "node": "Group by Doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Ollama request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Ollama request": {
+      "main": [
+        [
+          {
+            "node": "Ready for AI?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready for AI?": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama": {
+      "main": [
+        [
+          {
+            "node": "Read parsed recipe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read parsed recipe": {
+      "main": [
+        [
+          {
+            "node": "Parsed OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsed OK?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build retry request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build retry request": {
+      "main": [
+        [
+          {
+            "node": "Ask Ollama (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Ollama (retry)": {
+      "main": [
+        [
+          {
+            "node": "Read parsed recipe (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read parsed recipe (retry)": {
+      "main": [
+        [
+          {
+            "node": "Parsed OK? (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsed OK? (retry)": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group by Doc": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Docs to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Docs to Save": {
+      "main": [
+        [
+          {
+            "node": "Final report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Mealie recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Mealie recipes": {
+      "main": [
+        [
+          {
+            "node": "Save this Doc?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save this Doc?": {
+      "main": [
+        [
+          {
+            "node": "Replace old version?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replace old version?": {
+      "main": [
+        [
+          {
+            "node": "Old versions to delete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "One item per recipe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Old versions to delete": {
+      "main": [
+        [
+          {
+            "node": "Delete old version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete old version": {
+      "main": [
+        [
+          {
+            "node": "One item per recipe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per recipe": {
+      "main": [
+        [
+          {
+            "node": "Create recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create recipes": {
+      "main": [
+        [
+          {
+            "node": "Add cross-links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add cross-links": {
+      "main": [
+        [
+          {
+            "node": "Fill in recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill in recipes": {
+      "main": [
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record result": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Docs to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record failure": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Docs to Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

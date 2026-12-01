@@ -1,0 +1,1397 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "width": 640,
+        "height": 440,
+        "content": "## Recipe photos\nRuns every night at 4:30 (set in **Every night**), after the intake and nightly care.\n\nFor recipes with no photo (newest first, up to **maxPerRun** a night): searches images with SearXNG, downloads the top few, and asks the vision model to name the dish it sees and say whether that's clearly this recipe (watermarks are fine). Photos from recipe pages for the same dish are tried first, and a photo is never used on two recipes. The best one that passes goes onto the recipe, tagged **Photo: Online**, with a **Photo** note saying where it came from. If none pass, the recipe gets no photo and is tried again after **retryAfterDays**.\n\n**Wrong photo?** Tag the recipe **REPLACE-Photo** in Mealie. The next run searches again (ahead of new recipes), skips the page the wrong photo came from, swaps the photo and removes the tag. If nothing better turns up, the old photo and the tag stay and it's tried again after **retryAfterDays**.\n\nPhotos already in Mealie with no photo tag get **Photo: Online** (recipe imported from a website) or **Photo: Ours** (anything else).\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = show what would be picked, save nothing.\n- **maxPerRun**: recipes per night. 10 for testing; about 90 clears the backlog in a week.\n- **candidatesPerRecipe**: pictures checked per recipe.\n- **testSlugs**: recipe slugs (comma-separated) to search just those, for testing. In a preview they're searched even if they already have a photo. **Empty it for normal use.**"
+      },
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -520
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 4,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      },
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Start (manual)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "previewOnly",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "s2",
+              "name": "maxPerRun",
+              "value": 10,
+              "type": "number"
+            },
+            {
+              "id": "s3",
+              "name": "searxngUrl",
+              "value": "http://your-server:8081",
+              "type": "string"
+            },
+            {
+              "id": "s4",
+              "name": "visionModel",
+              "value": "qwen3-vl:8b-instruct",
+              "type": "string"
+            },
+            {
+              "id": "s5",
+              "name": "candidatesPerRecipe",
+              "value": 4,
+              "type": "number"
+            },
+            {
+              "id": "s6",
+              "name": "retryAfterDays",
+              "value": 30,
+              "type": "number"
+            },
+            {
+              "id": "s7",
+              "name": "testSlugs",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "s_alert",
+              "name": "alertUrl",
+              "value": "http://localhost:5678/webhook/recipe-alerts",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/organizers/tags?perPage=-1",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get tag list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/recipes?perPage=-1",
+        "options": {},
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get all recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Recipes that already have a photo but no photo tag: tag them by where the photo most likely came from.\n// Imported from a website (Mealie grabs the site's photo) -> Photo: Online. Anything else -> Photo: Ours.\nconst tags = $('Get tag list').first().json.items || [];\nconst online = tags.find(t => /^photo:\\s*online$/i.test(t.name));\nconst ours = tags.find(t => /^photo:\\s*ours$/i.test(t.name));\nconst fixes = [];\nfor (const r of ($('Get all recipes').first().json.items || [])) {\n  if (!r.image) continue;\n  if ((r.tags || []).some(t => /^photo:/i.test(t.name))) continue;\n  const url = String(r.orgURL || '');\n  const fromWeb = /^https?:\\/\\//i.test(url) && !/google\\.com|googleusercontent\\.com/i.test(url);\n  const tag = fromWeb ? online : ours;\n  if (!tag) continue;\n  fixes.push({ slug: r.slug, name: r.name, tag: tag.name,\n    payload: { tags: [...(r.tags || []).map(t => ({ id: t.id, name: t.name, slug: t.slug })), { id: tag.id, name: tag.name, slug: tag.slug }] } });\n}\nreturn fixes.length ? fixes.map(f => ({ json: f })) : [{ json: { none: true } }];\n"
+      },
+      "name": "Tag fixes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Tag Fixes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Tag_it_",
+              "leftValue": "={{ $json.none !== true && !($('Settings').first().json.previewOnly === true || String($('Settings').first().json.previewOnly).toLowerCase() === 'true') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Tag it?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      },
+      "name": "Save tag",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Recipes to look at: the testSlugs list in Settings if it has any, otherwise every recipe with no photo yet\n// plus every recipe tagged REPLACE-Photo (a wrong photo to replace).\n// Each is loaded in full next (to see when a search last came up empty).\nconst s = $('Settings').first().json;\nconst test = String(s.testSlugs || '').split(/[\\s,]+/).map(x => x.trim()).filter(Boolean);\nconst need = test.length ? test.map(slug => ({ json: { slug } }))\n  : ($('Get all recipes').first().json.items || []).filter(r => !r.image || (r.tags || []).some(t => /^replace[-\\s]*photo$/i.test(t.name))).map(r => ({ json: { slug: r.slug } }));\nreturn need.length ? need : [{ json: { none: true } }];\n"
+      },
+      "name": "Need photos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 50
+            }
+          },
+          "timeout": 30000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get full recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Recipes Mealie didn't send (busy or timed out) get a second, slower try.\nconst asked = $('Need photos').all().map(i => i.json.slug).filter(Boolean);\nconst got = $input.all().map(i => i.json);\nconst failed = asked.filter((slug, i) => !(got[i] && got[i].slug));\nreturn failed.length ? failed.map(slug => ({ json: { slug, retry: true } })) : [{ json: { none: true } }];\n"
+      },
+      "name": "Failed loads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Any_failed_loads_",
+              "leftValue": "={{ $json.retry === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Any failed loads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "name": "Wait before reloading",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2200,
+        -50
+      ],
+      "webhookId": "3b9e2a61-photos-wait-load"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get full recipes (retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        -50
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which recipes to search for tonight: newest first, at most maxPerRun. A recipe whose last search found\n// nothing waits retryAfterDays before it's tried again, so it doesn't block the rest.\nconst s = $('Settings').first().json;\nconst max = Number(s.maxPerRun) || 10;\nconst waitDays = Number(s.retryAfterDays) || 30;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\n// testSlugs (Settings): search just those recipes, all of them, ignoring maxPerRun and the retry wait. In a\n// preview they're searched even if they already have a photo, to compare; a real run never replaces a photo.\nconst test = String(s.testSlugs || '').split(/[\\s,]+/).map(x => x.trim()).filter(Boolean);\nconst now = Date.now();\nconst lineOf = i => String((i.food || i.unit) ? (i.display || '') : (i.note || i.originalText || i.display || '')).replace(/\\s*\\(≈ [^)]*\\)/g, '').trim();\n// Recipes from the first load, plus any that only came through on the second, slower try.\nconst first = $('Get full recipes').all().map(i => i.json);\nlet again = []; try { again = $('Get full recipes (retry)').all().map(i => i.json); } catch (e) {}\nconst loaded = [...first, ...again].filter(r => r && r.slug);\nconst asked = $('Need photos').all().map(i => i.json.slug).filter(Boolean);\nconst unreadable = asked.filter(slug => !loaded.some(r => r.slug === slug)).length;\n// REPLACE-Photo: the recipe's photo is wrong. Searched again (ahead of new recipes), avoiding the page the\n// wrong photo came from; the photo is swapped and the tag removed when a good one is found.\nconst isReplace = r => !!r.image && (r.tags || []).some(t => /^replace[-\\s]*photo$/i.test(t.name));\nlet all = loaded.filter(r => !r.image || isReplace(r) || (test.length && preview));\nif (test.length) all = all.filter(r => test.includes(r.slug));\nconst waiting = [], ready = [];\nfor (const r of all) {\n  const m = String((r.extras || {}).photo_search || '').match(/^none:(\\d{4}-\\d{2}-\\d{2})/);\n  if (m && !test.length && now - Date.parse(m[1]) < waitDays * 864e5) waiting.push(r.slug); else ready.push(r);\n}\nready.sort((a, b) => (isReplace(b) - isReplace(a)) || String(b.createdAt || b.dateAdded || '').localeCompare(String(a.createdAt || a.dateAdded || '')));\nconst todo = test.length ? ready : ready.slice(0, max);\nconst meta = { test: test.length > 0, replacing: ready.filter(isReplace).length, eligible: ready.length, waiting: waiting.length, unreadable };\nif (!todo.length) return [{ json: { idle: true, ...meta } }];\nreturn todo.map((r, k) => {\n  const clean = String(r.name || '').replace(/\\([^)]*\\)|\\{[^}]*\\}|\\[[^\\]]*\\]/g, ' ').replace(/\\brecipe\\b/ig, ' ').replace(/[!?*]+/g, ' ').replace(/\\s+/g, ' ').trim();\n  return { json: { slug: r.slug, name: r.name, query: `${clean} recipe`,\n    description: String(r.description || '').slice(0, 300),\n    ingredients: (r.recipeIngredient || []).map(lineOf).filter(Boolean).slice(0, 10),\n    replace: isReplace(r) || (!!r.image && test.length > 0),\n    // pages a wrong photo may have come from: our own Photo note, and the site the recipe was imported from\n    avoidPages: [((r.notes || []).find(n => n.title === 'Photo') || {}).text, r.orgURL]\n      .map(t => (String(t || '').match(/https?:\\/\\/\\S+/) || [''])[0]).filter(Boolean),\n    ...(k === 0 ? meta : {}) } };\n});\n"
+      },
+      "name": "Pick recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -200
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Over Recipes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2860,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst rs = $input.all().map(i => i.json).filter(r => r && r.status);\nconst meta = $('Pick recipes').first().json;\nlet fixes = []; try { fixes = $('Tag fixes').all().map(i => i.json).filter(f => !f.none); } catch (e) {}\nconst c = k => rs.filter(r => r.status.startsWith(k)).length;\nconst parts = preview\n  ? [`${rs.length} recipe(s) searched: ${c('preview: photo found')} photo(s) found, ${c('preview: no photo')} without`]\n  : [`${rs.length} recipe(s) searched: ${c('photo added')} photo(s) added, ${c('no photo found')} without`];\nconst rep = preview ? [c('preview: replacement found'), c('preview: no replacement')] : [c('photo replaced'), c('no replacement found')];\nif (rep[0] + rep[1]) parts.push(`${rep[0]} wrong photo(s) ${preview ? 'would be ' : ''}replaced, ${rep[1]} with no better photo found`);\nif (c('failed')) parts.push(`${c('failed')} failed`);\nconst left = Math.max(0, (meta.eligible || 0) - rs.length);\nif (!meta.test) parts.push(left ? `${left} recipe(s) still waiting for a photo` : 'no recipes waiting');\nif (meta.unreadable) parts.push(`${meta.unreadable} recipe(s) Mealie wouldn't send even on a second try (they'll be tried tomorrow night)`);\nif (meta.waiting) parts.push(`${meta.waiting} recently came up empty (tried again in ${s.retryAfterDays || 30} days)`);\nif (fixes.length) parts.push(`${fixes.length} existing photo(s) ${preview ? 'would get' : 'got'} a photo tag`);\nif (meta.test) parts.push('test run of the testSlugs list in Settings (empty it to go back to normal)');\nreturn [{ json: { summary: `${preview ? 'PREVIEW (nothing saved): ' : ''}${parts.join(', ')}.` } }, ...rs.map(r => ({ json: r })),\n  ...fixes.map(f => ({ json: { TAGGED: f.name, tag: f.tag } }))];\n"
+      },
+      "name": "Final report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Has_recipe_",
+              "leftValue": "={{ $json.idle !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Has recipe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Settings').first().json.searxngUrl }}/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.query }}"
+            },
+            {
+              "name": "categories",
+              "value": "images"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "safesearch",
+              "value": "1"
+            },
+            {
+              "name": "language",
+              "value": "en"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Search images",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        -100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The best few image results. Results whose page title shares words with the recipe name (usually a recipe\n// page for this very dish) come first; general photo sites, whose titles only describe the picture, come\n// after. Skips Pinterest (collages), video and social sites, pictures already used on another recipe, and\n// WebP files (the vision model can't open them). Watermarks are fine (family use only).\n// A couple of spares are kept, in case some downloads fail.\nconst s = $('Settings').first().json;\nconst n = Number(s.candidatesPerRecipe) || 4;\nconst r = $('Loop Over Recipes').first().json;\nif ($json.error) return [{ json: { none: true, why: `image search failed (${$json.error.message || JSON.stringify($json.error)})` } }];\nconst BLOCK = /pinimg\\.com|pinterest\\.|youtube\\.|ytimg\\.com|facebook\\.|fbcdn|instagram\\.|tiktok/i;\nconst STOP = new Set('a an and the with of in on for to recipe recipes easy best homemade simple quick my our grandma grandmas s n style'.split(' '));\nconst words = t => String(t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ')\n  .split(' ').filter(w => w.length > 1 && !STOP.has(w)).map(w => w.replace(/(ies)$/, 'y').replace(/(?<=[a-z]{3})s$/, ''));\nconst want = new Set(words(r.name));\nlet used = {};\ntry { used = ($getWorkflowStaticData('global').usedPhotos) || {}; } catch (e) {}\nconst key = u => String(u || '').split('?')[0].toLowerCase();\n// For a replacement: skip the page the wrong photo came from, and the picture itself if we put it there.\nconst pageKey = u => String(u || '').toLowerCase().replace(/^https?:\\/\\/(www\\.)?/, '').split(/[?#]/)[0].replace(/\\/+$/, '');\nconst avoid = new Set((r.replace ? r.avoidPages || [] : []).map(pageKey));\nconst seen = new Set(), found = [];\nlet skippedUsed = 0, skippedWebp = 0;\n($json.results || []).forEach((x, order) => {\n  const img = String(x.img_src || '');\n  if (!/^https?:\\/\\//i.test(img) || /\\.(svg|gif)(\\?|$)/i.test(img)) return;\n  if (BLOCK.test(img) || BLOCK.test(String(x.url || ''))) return;\n  if (/\\.webp(\\?|$)|[?&](fm|format)=webp/i.test(img)) { skippedWebp++; return; }\n  const m = String(x.resolution || '').match(/(\\d+)\\s*[x×]\\s*(\\d+)/);\n  if (m) {\n    const w = +m[1], h = +m[2];\n    if (w < 400 || h < 300 || w * h > 3e6 || w / h > 2 || w / h < 0.6) return;\n  }\n  if (seen.has(key(img))) return;\n  seen.add(key(img));\n  if (used[key(img)] && (used[key(img)] !== r.slug || r.replace)) { skippedUsed++; return; }\n  if (avoid.size && avoid.has(pageKey(x.url))) { skippedUsed++; return; }\n  const t = words(`${x.title || ''} ${x.url || ''}`);\n  const hits = [...want].filter(w => t.includes(w)).length;\n  found.push({ img, page: String(x.url || ''), title: String(x.title || '').slice(0, 120), match: want.size ? hits / want.size : 0, order });\n});\nfound.sort((a, b) => b.match - a.match || a.order - b.order);\nconst out = found.slice(0, n + 2);\nif (!out.length) {\n  const bits = [];\n  if (skippedUsed) bits.push(`${skippedUsed} already used${r.replace ? ' (or the wrong photo being replaced)' : ' on another recipe'}`);\n  if (skippedWebp) bits.push(`${skippedWebp} WebP`);\n  return [{ json: { none: true, why: ($json.results || []).length ? `no usable image results (too small, wrong shape, or Pinterest/video/social sites${bits.length ? '; ' + bits.join(', ') : ''})` : 'the image search found nothing' } }];\n}\nreturn out.map(c => ({ json: c }));\n"
+      },
+      "name": "Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Any_candidates_",
+              "leftValue": "={{ $json.none !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Any candidates?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.img }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "image/jpeg,image/png;q=0.9,*/*;q=0.5"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 300
+            }
+          },
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Download images",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        -200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check each downloaded picture (a real JPG or PNG, big enough, photo-shaped, not too huge for the vision\n// model), up to candidatesPerRecipe of them, and build the vision model's question for it. The question goes out as a file, because n8n\n// expressions can't carry a whole picture.\nconst s = $('Settings').first().json;\nconst r = $('Loop Over Recipes').first().json;\nconst cands = $('Candidates').all().map(i => i.json);\nfunction size(b) {\n  if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), ext: 'png' };\n  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {\n    let i = 2;\n    while (i + 9 < b.length) {\n      if (b[i] !== 0xff) { i++; continue; }\n      const m = b[i + 1];\n      if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { h: b.readUInt16BE(i + 5), w: b.readUInt16BE(i + 7), ext: 'jpg' };\n      i += 2 + b.readUInt16BE(i + 2);\n    }\n    return null;\n  }\n  if (b.length > 30 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') {\n    const kind = b.toString('ascii', 12, 16);\n    if (kind === 'VP8X') return { w: 1 + b.readUIntLE(24, 3), h: 1 + b.readUIntLE(27, 3), ext: 'webp' };\n    if (kind === 'VP8 ') return { w: b.readUInt16LE(26) & 0x3fff, h: b.readUInt16LE(28) & 0x3fff, ext: 'webp' };\n    if (kind === 'VP8L') { const v = b.readUInt32LE(21); return { w: (v & 0x3fff) + 1, h: ((v >> 14) & 0x3fff) + 1, ext: 'webp' }; }\n  }\n  return null;\n}\nconst prompt = `Recipe: ${r.name}${r.description ? ` - ${r.description}` : ''}\nMain ingredients: ${(r.ingredients || []).join('; ') || 'not listed'}\n\nLook closely at the image. Answer in this order:\n- dish_seen: in 2 to 6 words, the food you actually see in the picture, described as if you had not been told the recipe name (for example \"chocolate chip cookies\", \"glass of iced coffee\", \"raw vegetables on a board\").\n- is_food_photo: it is a real photograph of prepared food (not a drawing, cartoon, product package, menu or screenshot).\n- single_dish: it shows one dish, not a collage, a grid of step-by-step photos, or several unrelated dishes.\n- matches: true only if the food you described in dish_seen is clearly this recipe's dish: the same kind of food, with its main ingredients visible where you would expect to see them. Answer false if it is a different kind of food (cookies are not patties, a donut is not a cake, eggs in a pan are not a baked potato), if it shows only raw ingredients, or if it is too generic to tell (\"a plate of food\"). If you are unsure, answer false.\n- confidence: 0 to 100, how sure you are that a cook would recognise this photo as this recipe.`;\nconst schema = { type: 'object', properties: { dish_seen: { type: 'string' }, is_food_photo: { type: 'boolean' }, single_dish: { type: 'boolean' }, matches: { type: 'boolean' }, confidence: { type: 'number' } },\n  required: ['dish_seen', 'is_food_photo', 'single_dish', 'matches', 'confidence'] };\nconst n = Number(s.candidatesPerRecipe) || 4;\nconst out = [], rejected = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length && out.length < n; i++) {\n  const c = cands[i] || {};\n  const it = items[i];\n  if (it.json && it.json.error) { rejected.push(`could not download (${String(it.json.error.message || it.json.error).slice(0, 100)})`); continue; }\n  const key = it.binary && Object.keys(it.binary)[0];\n  if (!key) { rejected.push('download was empty'); continue; }\n  let buf;\n  try { buf = await this.helpers.getBinaryDataBuffer(i, key); } catch (e) { rejected.push('could not read the download'); continue; }\n  const d = size(buf);\n  if (!d) { rejected.push('not a JPG, PNG or WebP picture'); continue; }\n  if (d.ext === 'webp') { rejected.push(`WebP picture, which the vision model can't open (${d.w}x${d.h})`); continue; }\n  if (d.w < 400 || d.h < 300) { rejected.push(`too small (${d.w}x${d.h})`); continue; }\n  if (d.w * d.h > 3e6) { rejected.push(`too large for the vision model (${d.w}x${d.h})`); continue; }\n  if (d.w / d.h > 2 || d.w / d.h < 0.6) { rejected.push(`wrong shape (${d.w}x${d.h})`); continue; }\n  const body = { model: s.visionModel, stream: false, format: schema,\n    options: { temperature: 0.1, top_p: 0.8, top_k: 20, num_ctx: 8192, num_predict: 400 },\n    messages: [{ role: 'user', content: prompt, images: [buf.toString('base64')] }] };\n  const request = await this.helpers.prepareBinaryData(Buffer.from(JSON.stringify(body)), 'check.json', 'application/json');\n  out.push({ json: { ...c, w: d.w, h: d.h, ext: d.ext }, binary: { request, photo: { ...it.binary[key], fileName: `photo.${d.ext}`, mimeType: `image/${d.ext === 'jpg' ? 'jpeg' : d.ext}` } } });\n}\nif (!out.length) return [{ json: { none: true, why: `no usable pictures: ${rejected.join('; ') || 'none downloaded'}` } }];\nif (rejected.length) out[0].json.rejectedEarlier = rejected;\nreturn out;\n"
+      },
+      "name": "Prepare checks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Any_usable_",
+              "leftValue": "={{ $json.none !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Any usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://your-server:11434/api/chat",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "request",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 300000
+        }
+      },
+      "name": "Ask vision model",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4620,
+        -300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The vision model's verdicts: keep the best picture that passes every check.\nconst checks = $('Prepare checks').all();\nconst answers = $input.all().map(i => i.json);\nconst notes = [...(checks[0].json.rejectedEarlier || [])];\n// Errors from Ollama come wrapped in several layers of quoted JSON: dig out the readable message.\nfunction why(e) {\n  let t = (e && (e.message || e.description)) || '';\n  if (!t) { try { t = typeof e === 'string' ? e : JSON.stringify(e); } catch (x) { t = String(e); } }\n  t = String(t);\n  t = t.replace(/\\\\+/g, '');\n  const m = t.match(/\"message\"\\s*:\\s*\"([^\"]{3,})\"/) || t.match(/\"error\"\\s*:\\s*\"([^\"{][^\"]{2,})\"/);\n  return (m ? m[1] : t).slice(0, 160);\n}\nlet best = null;\nanswers.forEach((a, k) => {\n  const c = checks[k]; if (!c) return;\n  let v = null;\n  try { v = JSON.parse(a.message.content); } catch (e) {}\n  if (!v) { notes.push(`vision model gave no answer for a ${c.json.ext} ${c.json.w}x${c.json.h}${a.error ? ` (${why(a.error)})` : ''}`); return; }\n  const fails = ['is_food_photo', 'single_dish', 'matches'].filter(f => v[f] !== true);\n  const conf = Number(v.confidence) || 0;\n  const seen = String(v.dish_seen || '').slice(0, 60);\n  if (fails.length || conf < 70) { notes.push(`rejected: looks like ${seen || '?'} (${fails.length ? fails.join(', ') + ' failed' : 'low confidence'}, ${conf})`); return; }\n  // Highest confidence wins; on a tie, the better-ranked search result (recipe pages first).\n  if (!best || conf > best.conf) best = { k, c, conf, seen };\n});\nif (!best) return { json: { none: true, why: `no picture passed the check: ${notes.join('; ')}` } };\nreturn { json: { found: true, img: best.c.json.img, page: best.c.json.page, title: best.c.json.title, size: `${best.c.json.w}x${best.c.json.h}`, ext: best.c.json.ext, confidence: best.conf, looksLike: best.seen },\n  binary: { photo: best.c.binary.photo } };\n"
+      },
+      "name": "Pick winner",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One result per recipe, whichever way it got here.\nconst r = $('Loop Over Recipes').first().json;\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst o = { slug: r.slug, name: r.name, query: r.query, replace: r.replace === true, save: !preview, preview, found: $json.found === true, why: $json.why || '' };\nif (o.found) {\n  Object.assign(o, { img: $json.img, page: $json.page, size: $json.size, ext: $json.ext, confidence: $json.confidence, looksLike: $json.looksLike || '' });\n  // Remember the picture so it isn't put on another recipe (this run, and later nights).\n  try {\n    const st = $getWorkflowStaticData('global');\n    const used = st.usedPhotos || {};\n    used[String(o.img).split('?')[0].toLowerCase()] = r.slug;\n    const keys = Object.keys(used);\n    if (keys.length > 3000) keys.slice(0, keys.length - 3000).forEach(k => delete used[k]);\n    st.usedPhotos = used;\n  } catch (e) {}\n}\nconst out = { json: o };\nif (o.found && $input.first().binary && $input.first().binary.photo) out.binary = { photo: $input.first().binary.photo };\nreturn out;\n"
+      },
+      "name": "Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Save_",
+              "leftValue": "={{ $json.save === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Found_",
+              "leftValue": "={{ $json.found === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://your-server:9925/api/recipes/{{ $('Outcome').first().json.slug }}/image",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "image",
+              "inputDataFieldName": "photo"
+            },
+            {
+              "name": "extension",
+              "value": "={{ $('Outcome').first().json.ext }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Upload photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5720,
+        -300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $('Outcome').first().json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Get recipe again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5940,
+        -200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Update the recipe from a fresh copy (so nothing another workflow saved in the meantime is overwritten):\n// the Photo: Online tag and a note with where the photo came from, or, if nothing was found, a mark so it\n// waits a while before the next try. A REPLACE-Photo tag comes off once the new photo is in; if nothing was\n// found, the old photo and the tag stay, and it's tried again after retryAfterDays.\nconst o = $('Outcome').first().json;\nconst r = $json;\nconst today = new Date().toISOString().slice(0, 10);\nif (!r || !r.slug) return { json: { skip: true, problem: 'could not load the recipe from Mealie to update it' } };\nlet uploaded = false, uploadProblem = '';\nif (o.found) {\n  const up = $('Upload photo').first().json;\n  uploaded = !up.error;\n  if (!uploaded) uploadProblem = `Mealie refused the photo (${up.error.message || JSON.stringify(up.error)})`;\n}\nconst extras = { ...(r.extras || {}), photo_search: uploaded ? `found:${today}` : (o.found ? `failed:${today}` : `none:${today}`) };\nconst payload = { extras };\nif (uploaded) {\n  const tag = ($('Get tag list').first().json.items || []).find(t => /^photo:\\s*online$/i.test(t.name));\n  const tags = (r.tags || []).filter(t => !/^photo:/i.test(t.name) && !/^replace[-\\s]*photo$/i.test(t.name)).map(t => ({ id: t.id, name: t.name, slug: t.slug }));\n  if (tag) tags.push({ id: tag.id, name: tag.name, slug: tag.slug });\n  payload.tags = tags;\n  const notes = (r.notes || []).filter(n => n.title !== 'Photo');\n  const at = notes.findIndex(n => n.title === 'Source');\n  notes.splice(at >= 0 ? at : notes.length, 0, { title: 'Photo', text: `Found by image search and checked by AI${o.looksLike ? ` (it saw: ${o.looksLike})` : ''}: ${o.page || o.img}` });\n  payload.notes = notes;\n}\nreturn { json: { slug: r.slug, payload, uploaded, uploadProblem } };\n"
+      },
+      "name": "Build update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6160,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Can_update_",
+              "leftValue": "={{ $json.skip !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Can update?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6380,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}"
+      },
+      "name": "Save update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6600,
+        -300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const o = $('Outcome').first().json;\nconst link = `http://your-server:9925/g/home/r/${o.slug}`;\nlet s = {}; try { s = $('Settings').first().json; } catch (e) {}\nif (o.preview) return { json: o.found\n  ? { status: o.replace ? 'preview: replacement found' : 'preview: photo found', recipe: o.name, looks_like: o.looksLike, photo: o.img, from: o.page, size: o.size, link }\n  : { status: o.replace ? 'preview: no replacement' : 'preview: no photo', recipe: o.name, why: o.why, search: o.query, link } };\nlet b = {}; try { b = $('Build update').first().json; } catch (e) {}\nconst saveErr = $json && $json.error;\nif (b.skip) return { json: { status: 'failed', recipe: o.name, why: b.problem, link } };\nif (o.found && !b.uploaded) return { json: { status: 'failed', recipe: o.name, why: b.uploadProblem, link } };\nif (saveErr) return { json: { status: o.found ? 'photo added, but tag/note not saved' : 'failed', recipe: o.name, why: saveErr.message || JSON.stringify(saveErr), link } };\nreturn { json: o.found ? { status: o.replace ? 'photo replaced' : 'photo added', recipe: o.name, looks_like: o.looksLike, from: o.page, link }\n  : { status: o.replace ? 'no replacement found' : 'no photo found', recipe: o.name,\n      why: o.replace ? `${o.why} - kept the old photo and the REPLACE-Photo tag; tried again in ${s.retryAfterDays || 30} days` : o.why, link } };\n"
+      },
+      "name": "Record result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6820,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Send this run's result to \"Recipe system alerts\": it checks in with Uptime Kuma, and posts to Discord if\n// anything below went wrong. Previews send nothing. A recipe that simply got no photo is normal, not a problem;\n// but if most searches fail the same way, a service is probably down.\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst items = $input.all().map(i => i.json);\nconst rs = items.filter(r => r.status);\nconst problems = [];\nfor (const r of rs) {\n  if (r.status === 'failed') problems.push(`${r.recipe}: ${r.why}`);\n  if (/^photo added, but/.test(r.status)) problems.push(`${r.recipe}: photo added, but the tag and note didn't save (${r.why})`);\n}\nconst half = Math.max(2, Math.ceil(rs.length / 2));\nconst searchDown = rs.filter(r => /image search failed|the image search found nothing/.test(r.why || '')).length;\nif (searchDown >= half) problems.push(`the image search failed or found nothing for ${searchDown} of ${rs.length} recipes - is SearXNG running?`);\nconst visionDown = rs.filter(r => /vision model gave no answer/.test(r.why || '') && !/rejected/.test(r.why || '')).length;\nif (visionDown >= half) problems.push(`the vision model didn't answer for ${visionDown} of ${rs.length} recipes - is Ollama running?`);\nlet meta = {}; try { meta = $('Pick recipes').first().json; } catch (e) {}\nif (meta.unreadable) problems.push(`${meta.unreadable} recipe(s) could not be loaded from Mealie even on a second try`);\nreturn { json: { send: !preview, workflow: 'Recipe photos', summary: (items[0] || {}).summary || '', problems } };\n"
+      },
+      "name": "Alert summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Send_alert_",
+              "leftValue": "={{ $json.send === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Send alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.alertUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $json.workflow, summary: $json.summary, problems: $json.problems }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Send to alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        -620
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start (manual)": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get tag list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get tag list": {
+      "main": [
+        [
+          {
+            "node": "Get all recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get all recipes": {
+      "main": [
+        [
+          {
+            "node": "Tag fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag fixes": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Tag Fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Tag Fixes": {
+      "main": [
+        [
+          {
+            "node": "Need photos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tag it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag it?": {
+      "main": [
+        [
+          {
+            "node": "Save tag",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Tag Fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save tag": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Tag Fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Need photos": {
+      "main": [
+        [
+          {
+            "node": "Get full recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get full recipes": {
+      "main": [
+        [
+          {
+            "node": "Failed loads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failed loads": {
+      "main": [
+        [
+          {
+            "node": "Any failed loads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any failed loads?": {
+      "main": [
+        [
+          {
+            "node": "Wait before reloading",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pick recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before reloading": {
+      "main": [
+        [
+          {
+            "node": "Get full recipes (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get full recipes (retry)": {
+      "main": [
+        [
+          {
+            "node": "Pick recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick recipes": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Recipes": {
+      "main": [
+        [
+          {
+            "node": "Final report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has recipe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has recipe?": {
+      "main": [
+        [
+          {
+            "node": "Search images",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search images": {
+      "main": [
+        [
+          {
+            "node": "Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Candidates": {
+      "main": [
+        [
+          {
+            "node": "Any candidates?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any candidates?": {
+      "main": [
+        [
+          {
+            "node": "Download images",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download images": {
+      "main": [
+        [
+          {
+            "node": "Prepare checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare checks": {
+      "main": [
+        [
+          {
+            "node": "Any usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any usable?": {
+      "main": [
+        [
+          {
+            "node": "Ask vision model",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask vision model": {
+      "main": [
+        [
+          {
+            "node": "Pick winner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick winner": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcome": {
+      "main": [
+        [
+          {
+            "node": "Save?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save?": {
+      "main": [
+        [
+          {
+            "node": "Found?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Found?": {
+      "main": [
+        [
+          {
+            "node": "Upload photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get recipe again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload photo": {
+      "main": [
+        [
+          {
+            "node": "Get recipe again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get recipe again": {
+      "main": [
+        [
+          {
+            "node": "Build update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build update": {
+      "main": [
+        [
+          {
+            "node": "Can update?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can update?": {
+      "main": [
+        [
+          {
+            "node": "Save update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save update": {
+      "main": [
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record result": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final report": {
+      "main": [
+        [
+          {
+            "node": "Alert summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert summary": {
+      "main": [
+        [
+          {
+            "node": "Send alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send alert?": {
+      "main": [
+        [
+          {
+            "node": "Send to alerts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "pinData": {}
+}

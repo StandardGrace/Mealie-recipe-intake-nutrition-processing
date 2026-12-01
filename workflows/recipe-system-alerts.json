@@ -1,0 +1,515 @@
+{
+  "name": "Recipe system alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "width": 620,
+        "height": 440,
+        "content": "## Recipe system alerts\nTells your Discord homelab channel when something goes wrong in **Drive Inbox intake**, **Nightly recipe care** or **Recipe photos**:\n- **A run crashes**: set this workflow as each one's **Error Workflow** (in that workflow's Settings).\n- **A run finishes with problems**: each workflow sends its Final report here at the end; problems go to Discord.\n- **A run never happens**: each finished run checks in with an Uptime Kuma push monitor, so Kuma alerts you when a night's check-in doesn't arrive.\n\nIf Discord or Kuma can't be reached (say, during the Sunday router reboot), it waits 5 minutes and tries once more.\n\n**Alert settings:** your Discord webhook link and the three Kuma push links. Kept here so re-importing the other workflows never wipes them.\n\n**Publish** this workflow: the other three reach it at its webhook, which only works once it's published.\n\n**Send a test alert**: click it to check Discord works."
+      },
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -520
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "recipe-alerts",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "name": "Run finished",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        -160
+      ],
+      "webhookId": "5cff5856-e3cc-43af-a88f-75877cb99a7c"
+    },
+    {
+      "parameters": {},
+      "name": "Workflow crashed",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Send a test alert",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "discordWebhookUrl",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "kumaIntakeUrl",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "a3",
+              "name": "kumaNightlyUrl",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "a4",
+              "name": "kumaPhotosUrl",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Alert settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Work out what to send, whichever way this workflow was started:\n// - \"Run finished\": one of the recipe workflows finished its nightly run. Check in with Uptime Kuma (so Kuma\n//   knows it ran), and post to Discord if the run reported problems.\n// - \"Workflow crashed\": a workflow that has this one as its Error Workflow stopped with an error.\n// - \"Send a test alert\": a test message to Discord.\nconst s = $('Alert settings').first().json;\nconst get = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst crash = get('Workflow crashed'), run = get('Run finished'), test = get('Send a test alert');\nconst cut = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; };\nconst hook = String(s.discordWebhookUrl || '').trim();\nconst KUMA = { 'Drive Inbox intake': s.kumaIntakeUrl, 'Nightly recipe care': s.kumaNightlyUrl, 'Recipe photos': s.kumaPhotosUrl };\nlet discord = null, kuma = null, what = '';\nif (crash) {\n  const ex = crash.execution || {}, tr = crash.trigger || {};\n  const err = ex.error || tr.error || {};\n  const wf = (crash.workflow || {}).name || 'A recipe workflow';\n  discord = [`🔴 **${wf}** stopped with an error`,\n    `Step: ${ex.lastNodeExecuted || (err.node && err.node.name) || 'unknown'}`,\n    `Error: ${cut(err.message || err.description || 'no message', 600)}`,\n    ex.url ? `Details: ${ex.url}` : ''].filter(Boolean).join('\\n');\n  what = `crash in ${wf}`;\n} else if (run) {\n  const b = run.body || {};\n  const wf = String(b.workflow || 'A recipe workflow');\n  const problems = Array.isArray(b.problems) ? b.problems.map(String).filter(Boolean) : [];\n  const base = String(KUMA[wf] || '').trim().split('?')[0];\n  if (base) kuma = `${base}?status=up&msg=${encodeURIComponent(cut(problems.length ? `finished with ${problems.length} problem(s)` : 'OK', 90))}&ping=`;\n  if (problems.length) {\n    const lines = problems.slice(0, 12).map(p => `- ${cut(p, 260)}`);\n    if (problems.length > 12) lines.push(`- …and ${problems.length - 12} more (see the run's Final report in n8n)`);\n    discord = [`⚠️ **${wf}** finished with problems`, cut(b.summary, 400), ...lines].filter(Boolean).join('\\n');\n  }\n  what = `${wf} finished${problems.length ? ` with ${problems.length} problem(s)` : ' fine'}${base ? '' : ' (no Kuma link set for it in Alert settings)'}`;\n} else if (test) {\n  discord = '✅ Test alert from n8n: recipe failure alerts reach this channel.';\n  what = 'test alert';\n}\nif (discord) discord = cut(discord, 1900);\nif (discord && !hook) { what += ' - NOT sent to Discord: discordWebhookUrl is empty in Alert settings'; discord = null; }\nreturn { json: { what, discord, kuma, hook } };\n"
+      },
+      "name": "Build messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Check_in_with_Kuma_",
+              "leftValue": "={{ !!$json.kuma }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Check in with Kuma?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Build messages').first().json.kuma }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Check in",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Checked_in_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Checked in?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "minutes"
+      },
+      "name": "Wait 5 minutes (Kuma)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        -20
+      ],
+      "webhookId": "9a188683-47da-454e-8987-ebe82f3f68d5"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Build messages').first().json.kuma }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Check in again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        -20
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Tell_Discord_",
+              "leftValue": "={{ !!$('Build messages').first().json.discord }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Tell Discord?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Build messages').first().json.hook }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ username: 'n8n recipes', content: $('Build messages').first().json.discord }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Send to Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Sent_",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "minutes"
+      },
+      "name": "Wait 5 minutes (Discord)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2460,
+        -20
+      ],
+      "webhookId": "3d1ba998-008c-4e19-b482-81cce4008a98"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Build messages').first().json.hook }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ username: 'n8n recipes', content: $('Build messages').first().json.discord }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Send to Discord again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2680,
+        -20
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Run finished": {
+      "main": [
+        [
+          {
+            "node": "Alert settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow crashed": {
+      "main": [
+        [
+          {
+            "node": "Alert settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a test alert": {
+      "main": [
+        [
+          {
+            "node": "Alert settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert settings": {
+      "main": [
+        [
+          {
+            "node": "Build messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build messages": {
+      "main": [
+        [
+          {
+            "node": "Check in with Kuma?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check in with Kuma?": {
+      "main": [
+        [
+          {
+            "node": "Check in",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tell Discord?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check in": {
+      "main": [
+        [
+          {
+            "node": "Checked in?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checked in?": {
+      "main": [
+        [
+          {
+            "node": "Tell Discord?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 5 minutes (Kuma)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 5 minutes (Kuma)": {
+      "main": [
+        [
+          {
+            "node": "Check in again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check in again": {
+      "main": [
+        [
+          {
+            "node": "Tell Discord?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell Discord?": {
+      "main": [
+        [
+          {
+            "node": "Send to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Send to Discord": {
+      "main": [
+        [
+          {
+            "node": "Sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sent?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait 5 minutes (Discord)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 5 minutes (Discord)": {
+      "main": [
+        [
+          {
+            "node": "Send to Discord again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

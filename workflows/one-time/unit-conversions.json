@@ -1,0 +1,311 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "width": 480,
+        "height": 220,
+        "content": "## Metric / imperial conversions\n- **previewOnly** ON = show what would change, save nothing.\n- **testLimit** = how many recipes (spread across the collection). 0 = all.\n\nAdds the other system's amount in brackets, marked with ≈. Lines that already have ≈ (or already give both systems) are skipped, so it's safe to rerun.\n- **redoAll** ON = remove earlier conversions and work them out again (use after a fix)."
+      },
+      "name": "How to run",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -320
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "previewOnly",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "s2",
+              "name": "testLimit",
+              "value": 20,
+              "type": "number"
+            },
+            {
+              "id": "s3",
+              "name": "redoAll",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://your-server:9925/api/recipes?perPage=-1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "name": "Get all recipes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which recipes to convert. SPECIFIC RECIPES: put slugs in ONLY, e.g. ['buttermilk-pancakes']. Empty [] = use testLimit / all.\nconst ONLY = [];\nconst s = $('Settings').first().json;\nconst limit = Number(s.testLimit) || 0;\nconst all = $('Get all recipes').first().json.items || [];\nlet todo = ONLY.length ? all.filter(r => ONLY.includes(r.slug)) : all;\n// Test runs: spread the sample across the whole collection.\nif (!ONLY.length && limit > 0 && all.length > limit) {\n  const step = all.length / limit;\n  todo = Array.from({ length: limit }, (_, i) => all[Math.floor(i * step)]);\n}\nreturn todo.map(r => ({ json: { slug: r.slug, name: r.name } }));\n"
+      },
+      "name": "Choose recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 50
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Get full recipe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- UNIT CONVERSION: adds the other system's amount in brackets, marked with ≈ ----\n// Ingredients: cups/spoons -> grams for common ingredients (known weight per cup), mL for everything else;\n// oz/lb -> g; g/kg -> oz/lb; mL/L -> cups/spoons. Steps: °F <-> °C.\nconst STAPLES = [ // weight per cup, same list as the nutrition workflow\n  { re: /self[- ]?rising flour/, perCup: 125 }, { re: /whole[- ]?wheat flour/, perCup: 120 }, { re: /cake flour/, perCup: 115 },\n  { re: /bread flour/, perCup: 127 },\n  { re: /(all[- ]?purpose|plain|white)? ?flour/, not: /rice|almond|coconut|chickpea|besan|corn|oat|peanut|potato|tapioca|buckwheat|rye|soy|spelt|tortilla/, perCup: 125 },\n  { re: /pancake mix|baking mix|bisquick|cake mix|brownie mix/, perCup: 120 },\n  { re: /brown sugar/, perCup: 220 }, { re: /(powdered|icing|confectioners'?) sugar/, perCup: 120 },\n  { re: /\\bsugar\\b/, not: /brown|powdered|icing|confectioner|coconut|maple|substitute|free/, perCup: 200 },\n  { re: /\\bhoney\\b/, perCup: 340 }, { re: /maple syrup/, perCup: 315 },\n  { re: /\\bbutter\\b/, not: /peanut|almond|apple|nut butter|buttermilk|cookie butter/, perCup: 227 },\n  { re: /\\brice\\b.*\\bcooked\\b|\\bcooked\\b.*\\brice\\b/, not: /flour|cauliflower|vinegar|krispie/, perCup: 160 },\n  { re: /\\brice\\b/, not: /flour|cauliflower|vinegar|krispie|wild|brown/, perCup: 185 },\n  { re: /(rolled|old[- ]fashioned|quick)? ?oats\\b/, perCup: 80 }, { re: /cocoa/, perCup: 85 },\n  { re: /(semi[- ]?sweet|chocolate) chips?|chocolate chunks?/, not: /white|milk choc/, perCup: 170 },\n  { re: /cheddar|mozzarella/, perCup: 113 }, { re: /parmesan/, perCup: 100 }, { re: /cream cheese/, perCup: 230 },\n];\nconst perCupFor = line => {\n  const l = line.toLowerCase().replace(/\\([^)]*\\)/g, ' ');\n  const st = STAPLES.find(s => s.re.test(l) && !(s.not && s.not.test(l)));\n  return st ? st.perCup : 0;\n};\n\nconst FR = { '½': 0.5, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 0.25, '¾': 0.75, '⅛': 0.125 };\nfunction num(t) {\n  t = String(t || '').trim().replace(/([0-9])([½⅓⅔¼¾⅛])/g, '$1 $2');\n  let total = 0, prevWhole = false;\n  for (const part of t.split(/\\s+/)) {\n    if (FR[part] != null) { total += FR[part]; prevWhole = false; }\n    else if (/^\\d+\\/\\d+$/.test(part)) {\n      let [a, b] = part.split('/').map(Number);\n      // \"41/2\" is a typo for 4 1/2 (a real fraction like 3/2 is left alone)\n      if (a >= 10 && a > b && (a % 10) < b) total += Math.floor(a / 10) + (a % 10) / b; else total += a / b;\n      prevWhole = false;\n    }\n    else if (/^\\d+(\\.\\d+)?$/.test(part)) {\n      // \"1 20 oz can\" = one 20-oz can; \"2 16oz bags\" = 32 oz\n      total = prevWhole ? total * Number(part) : total + Number(part);\n      prevWhole = true;\n    }\n  }\n  return total;\n}\n// [pattern, system, kind, factor to mL or g]\nconst UNITS = [\n  [/^(cups?|c\\.?)$/i, 'imp', 'ml', 240], [/^(?:(?:tablespoons?|tbsps?|tbs)\\.?)$/i, 'imp', 'ml', 15], [/^T$/, 'imp', 'ml', 15],\n  [/^(?:(?:teaspoons?|tsps?)\\.?)$/i, 'imp', 'ml', 5], [/^t$/, 'imp', 'ml', 5], [/^(pints?|pt\\.?)$/i, 'imp', 'ml', 473], [/^(quarts?|qt\\.?)$/i, 'imp', 'ml', 946],\n  [/^(oz\\.?|ounces?)$/i, 'imp', 'g', 28.35], [/^(lbs?\\.?|pounds?)$/i, 'imp', 'g', 453.6],\n  [/^(ml|millilitres?|milliliters?)$/i, 'met', 'ml', 1], [/^(l|litres?|liters?)$/i, 'met', 'ml', 1000],\n  [/^(g|grams?|gr\\.?)$/i, 'met', 'g', 1], [/^(kg|kilograms?|kilos?)$/i, 'met', 'g', 1000],\n];\nconst HAS_METRIC = /[\\d½⅓⅔¼¾⅛]\\s*(ml|mL|millilit|g\\b|grams?|kg|l\\b|litre|liter)|°c|ºc|˚c/i;\nconst HAS_IMPERIAL = /[\\d½⅓⅔¼¾⅛]\\s*(cups?|tbsp|tablespoon|tsp|teaspoon|oz|ounce|lbs?\\b|pound)|°f|ºf|˚f/i;\n\n// Read the amount(s) at the start of the line: \"1/3 cup plus 2 TBSP\", \"2-3 cups\", \"1 ½ lb\".\nfunction readAmount(line) {\n  const l = line.replace(/\\([^)]*\\)/g, ' ');\n  const QTY = '((?:\\\\d+\\\\s+)?(?:\\\\d+\\\\/\\\\d+|\\\\d+(?:\\\\.\\\\d+)?)?\\\\s*[½⅓⅔¼¾⅛]?)';\n  const re = new RegExp(`^[\\\\s.,]*(?:plus\\\\s+|and\\\\s+|\\\\+\\\\s*)?${QTY}\\\\s*(?:(-|–|to)\\\\s*${QTY})?\\\\s*(fl\\\\.?\\\\s*oz\\\\.?|fluid ounces?|[A-Za-z.]+)\\\\b`);\n  let rest = l, lo = 0, hi = 0, sys = null, kind = null, ok = false;\n  for (let guard = 0; guard < 3; guard++) {\n    const m = rest.match(re);\n    if (!m || !m[1].trim()) break;\n    let unit, u = m[4];\n    if (/^fl/i.test(u)) unit = [null, 'imp', 'ml', 29.57];\n    else unit = UNITS.find(x => x[0].test(u));\n    if (!unit) break;\n    if ((sys && sys !== unit[1]) || (kind && kind !== unit[2])) break;\n    let a = num(m[1]);\n    if (!a) break;\n    let b = m[3] && m[3].trim() ? num(m[3]) : a;\n    // \"1-1/2 cups\" is one and a half, not a range from 1 down to 1/2\n    if (b < 1 && b < a && Number.isInteger(a)) { a = a + b; b = a; }\n    // \"1 - 8 oz package\" / \"2 - 14.5 oz cans\" = a count of packages of that size, not a range\n    else if (m[2] && m[2] !== 'to' && Number.isInteger(a) && a <= 4 && b >= 4 * a && /^(oz|ounce|fl|fluid|ml|millil|g\\b|gram)/i.test(u)) { a = a * b; b = a; }\n    lo += a * unit[3]; hi += b * unit[3];\n    sys = unit[1]; kind = unit[2]; ok = true;\n    rest = rest.slice(m[0].length);\n  }\n  return ok ? { lo, hi, sys, kind } : null;\n}\n\nconst roundG = g => g < 10 ? Math.round(g * 2) / 2 : g < 500 ? Math.round(g / 5) * 5 : Math.round(g / 10) * 10;\nconst roundMl = ml => ml < 15 ? Math.round(ml * 2) / 2 : ml < 250 ? Math.round(ml / 5) * 5 : Math.round(ml / 10) * 10;\nconst metricText = (v, kind) => {\n  if (kind === 'g') return v >= 1000 ? `${Math.round(v / 100) / 10} kg` : `${roundG(v)} g`;\n  return v >= 1000 ? `${Math.round(v / 100) / 10} L` : `${roundMl(v)} mL`;\n};\nconst FRAC = [[0, ''], [0.25, '¼'], [1 / 3, '⅓'], [0.5, '½'], [2 / 3, '⅔'], [0.75, '¾'], [1, '']];\nfunction nice(x, step) { // whole number plus a kitchen fraction\n  let w = Math.floor(x), f = x - w;\n  const best = FRAC.reduce((p, c) => Math.abs(c[0] - f) < Math.abs(p[0] - f) ? c : p);\n  if (best[0] === 1) { w += 1; return `${w}`; }\n  return w ? `${w}${best[1] ? ' ' + best[1] : ''}` : (best[1] || `${Math.round(x * 100) / 100}`);\n}\nconst imperialText = (v, kind) => {\n  if (kind === 'g') {\n    const oz = v / 28.35;\n    return oz >= 16 ? `${Math.round(v / 453.6 * 10) / 10} lb` : `${oz < 2 ? Math.round(oz * 4) / 4 : Math.round(oz * 2) / 2} oz`;\n  }\n  if (v < 15) return `${nice(v / 5)} tsp`;\n  if (v < 60) return `${nice(v / 15)} tbsp`;\n  const c = nice(v / 240);\n  return `${c} cup${v / 240 > 1.1 ? 's' : ''}`;\n};\n\nfunction convertIngredient(line) {\n  if (!line || line.includes('≈')) return null;\n  if (HAS_METRIC.test(line) && HAS_IMPERIAL.test(line)) return null; // already gives both\n  const a = readAmount(line);\n  if (!a) return null;\n  let text;\n  if (a.sys === 'imp') {\n    if (a.kind === 'ml') {\n      const pc = perCupFor(line);\n      const conv = v => pc ? metricText(v * pc / 240, 'g') : metricText(v, 'ml');\n      text = a.lo === a.hi ? conv(a.lo) : `${conv(a.lo).split(' ')[0]}–${conv(a.hi)}`;\n    } else text = a.lo === a.hi ? metricText(a.lo, 'g') : `${metricText(a.lo, 'g').split(' ')[0]}–${metricText(a.hi, 'g')}`;\n  } else {\n    text = a.lo === a.hi ? imperialText(a.lo, a.kind) : `${imperialText(a.lo, a.kind)}–${imperialText(a.hi, a.kind)}`;\n  }\n  return `${line.trim()} (≈ ${text})`;\n}\n\n// Steps: 350°F -> 350°F (175°C); 200°C -> 200°C (400°F). Skips temperatures that already give both.\nconst fToC = f => { const c = (f - 32) * 5 / 9; return c < 100 ? Math.round(c) : Math.round(c / 5) * 5; };\nconst cToF = c => { const f = c * 9 / 5 + 32; return f >= 250 ? Math.round(f / 25) * 25 : Math.round(f); };\nfunction convertStep(text) {\n  if (!text || text.includes('≈')) return null;\n  const DEG = '\\\\s*(?:°|º|˚|degrees?)?\\\\s*';\n  const re = new RegExp(`(\\\\d{2,3})(?:\\\\s*(?:-|–|to)\\\\s*(\\\\d{2,3}))?${DEG}(F|C|Fahrenheit|Celsius)\\\\b`, 'g');\n  let changed = false;\n  const out = text.replace(re, (m, a, b, unit, offset, whole) => {\n    const after = whole.slice(offset + m.length, offset + m.length + 22);\n    const isF = /^f/i.test(unit);\n    // Already followed by the other unit, e.g. \"350ºF (180ºC)\" or \"400°F/200°C\"\n    const R = '^\\\\s*[(/]?\\\\s*\\\\d{2,3}(\\\\s*[-–]\\\\s*\\\\d{2,3})?\\\\s*(°|º|˚|degrees)?\\\\s*';\n    if (new RegExp(R + (isF ? 'c\\\\b' : 'f\\\\b'), 'i').test(after)) return m;\n    // Preceded by the other unit, e.g. \"200°C (400°F)\" - the second half\n    const before = whole.slice(Math.max(0, offset - 14), offset);\n    if (/[(/]\\s*$/.test(before) && (isF ? /\\d\\s*(°|º|˚|degrees)?\\s*c\\s*[(/]\\s*$/i : /\\d\\s*(°|º|˚|degrees)?\\s*f\\s*[(/]\\s*$/i).test(before)) return m;\n    const conv = isF ? fToC : cToF;\n    const sym = isF ? '°C' : '°F';\n    changed = true;\n    return `${m} (≈ ${conv(Number(a))}${b ? '–' + conv(Number(b)) : ''}${sym})`;\n  });\n  return changed ? out : null;\n}\n\n// ---- Apply to each recipe ----\nconst settings = $('Settings').first().json;\nconst redo = settings.redoAll === true || String(settings.redoAll).toLowerCase() === 'true';\nconst STRIP = /\\s*\\(≈ [^)]*\\)/g;\nconst out = [];\nfor (const item of $input.all()) {\n  const r = item.json;\n  if (!r || !r.slug || !Array.isArray(r.recipeIngredient)) continue;\n  const ingChanges = [], stepChanges = [];\n  let parsedSkipped = 0;\n  const recipeIngredient = r.recipeIngredient.map(ing => {\n    // Only free-text lines (how the importer stores them). Lines Mealie has split into amount/unit/food are left alone.\n    const freeText = ing.disableAmount !== false || (!ing.unit && !ing.food && !Number(ing.quantity));\n    if (!freeText) { parsedSkipped++; return ing; }\n    const current = String(ing.note || ing.originalText || ing.display || '');\n    // redoAll: take off conversions added earlier and work them out again\n    const before = redo ? current.replace(STRIP, '') : current;\n    const after = convertIngredient(before) || before;\n    if (after === current) return ing;\n    ingChanges.push(after);\n    return { ...ing, note: after };\n  });\n  const recipeInstructions = (r.recipeInstructions || []).map(st => {\n    const current = st.text || '';\n    const before = redo ? current.replace(STRIP, '') : current;\n    const after = convertStep(before) || before;\n    if (after === current) return st;\n    stepChanges.push(after);\n    return { ...st, text: after };\n  });\n  out.push({ json: {\n    slug: r.slug, name: r.name, changed: ingChanges.length + stepChanges.length > 0,\n    ingredientsConverted: ingChanges.length, stepsConverted: stepChanges.length,\n    ...(parsedSkipped ? { parsedLinesSkipped: parsedSkipped } : {}),\n    ingredientChanges: ingChanges, stepChanges,\n    payload: { recipeIngredient, recipeInstructions }\n  } });\n}\nreturn out;\n"
+      },
+      "name": "Convert units",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// What was (or would be) converted.\nconst s = $('Settings').first().json;\nconst preview = s.previewOnly === true || String(s.previewOnly).toLowerCase() === 'true';\nconst rs = $input.all().map(i => i.json);\nconst changed = rs.filter(r => r.changed);\nreturn [\n  { json: { summary: `${preview ? 'PREVIEW (nothing saved): ' : ''}${rs.length} recipes checked, ${changed.length} ${preview ? 'would get' : 'got'} conversions - ${changed.reduce((a, r) => a + r.ingredientsConverted, 0)} ingredient lines, ${changed.reduce((a, r) => a + r.stepsConverted, 0)} steps` } },\n  ...changed.map(r => ({ json: { recipe: r.name, ingredients: r.ingredientChanges.join(' | '), steps: r.stepChanges.join(' | '), link: `http://your-server:9925/g/home/r/${r.slug}` } }))\n];\n"
+      },
+      "name": "Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !($('Settings').first().json.previewOnly === true || String($('Settings').first().json.previewOnly).toLowerCase() === 'true') && $json.changed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 200
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "name": "Save to Mealie",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Result of each save.\nconst asked = $('Save?').all().map(i => i.json);\nconst res = $input.all().map(i => i.json);\nconst failed = res.map((r, k) => r.error ? `${asked[k] && asked[k].name}: ${JSON.stringify(r.error)}` : null).filter(Boolean);\nreturn [{ json: { saved: res.length - failed.length, failed: failed.length, ...(failed.length ? { failures: failed } : {}) } }];"
+      },
+      "name": "Save results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        60
+      ]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get all recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get all recipes": {
+      "main": [
+        [
+          {
+            "node": "Choose recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose recipes": {
+      "main": [
+        [
+          {
+            "node": "Get full recipe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get full recipe": {
+      "main": [
+        [
+          {
+            "node": "Convert units",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert units": {
+      "main": [
+        [
+          {
+            "node": "Report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save?": {
+      "main": [
+        [
+          {
+            "node": "Save to Mealie",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Save to Mealie": {
+      "main": [
+        [
+          {
+            "node": "Save results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

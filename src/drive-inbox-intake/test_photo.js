@@ -1,0 +1,12 @@
+const fs = require('fs');
+const code = fs.readFileSync('pick_photo.js', 'utf8');
+const png = (w, h) => { const b = Buffer.alloc(40); b.writeUInt32BE(0x89504e47, 0); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+const jpg = (w, h) => Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 0, 0, 0, 0]);
+const bufs = { file_0: png(120, 60), file_1: png(1200, 300), file_2: jpg(800, 600), file_3: png(640, 480) };
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const f = new AsyncFunction('$', '$input', '$json', code);
+const ctx = { helpers: { getBinaryDataBuffer: async (i, k) => bufs[k] } };
+const item = { json: {}, binary: Object.fromEntries(Object.keys(bufs).map(k => [k, { mimeType: 'image/png', fileName: k }])) };
+const $ = n => ({ first: () => ({ json: { recipes: [{ slug: 'banana-bread' }] } }) });
+f.call(ctx, $, { first: () => item }, {}).then(r => console.log(r.json, r.binary && r.binary.photo.fileName));
+f.call(ctx, $, { first: () => ({ json: { error: 'not zip' } }) }, {}).then(r => console.log(r.json));
