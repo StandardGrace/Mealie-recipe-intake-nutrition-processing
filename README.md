@@ -19,22 +19,22 @@ The nutrition numbers are estimates and a guide, not medical advice. I still rea
 **How this was built:** I built this with Claude as a coding partner. I set the goals and the rules, like the carb targets, no AI-generated food photos, and every workflow running in a safe preview mode first. I made the design calls, tested every version against our real recipe collection, and tracked down the bugs: doubled ingredients, a photo of cookies on a meat recipe, 450 recipes that silently failed to load. I also decided when something was good enough. Claude wrote most of the code. For the architecture, the full decision log and the lessons learned, see [TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md).
 
 ## Technologies
-- Mealie (v3), self-hosted recipe manager
-- n8n (2.x), workflow automation
-- Ollama, running local AI models:
-  - `qwen3:8b` for reading recipes, tagging and matching ingredients
-  - `qwen3-vl:8b-instruct` for reading scans and checking photos
-- Canadian Nutrient File API (Health Canada)
-- Stirling PDF (PDF to text, OCR, PDF to images)
-- SearXNG (private image search)
-- GraphicsMagick, through n8n's Edit Image node
-- Google Drive API (service account)
-- Uptime Kuma
-- Discord webhooks
-- Docker / Portainer
-- JavaScript (n8n Code nodes)
-- Python (build scripts that generate the workflow files)
-- Node.js (offline tests)
+- [Mealie](https://mealie.io) (v3), self-hosted recipe manager ([GitHub](https://github.com/mealie-recipes/mealie))
+- [n8n](https://n8n.io) (2.x), workflow automation ([GitHub](https://github.com/n8n-io/n8n))
+- [Ollama](https://ollama.com), running local AI models ([GitHub](https://github.com/ollama/ollama)):
+  - [`qwen3:8b`](https://ollama.com/library/qwen3) for reading recipes, tagging and matching ingredients
+  - [`qwen3-vl:8b-instruct`](https://ollama.com/library/qwen3-vl) for reading scans and checking photos
+- [Canadian Nutrient File](https://food-nutrition.canada.ca/cnf-fce/) API (Health Canada)
+- [Stirling PDF](https://www.stirlingpdf.com) (PDF to text, OCR, PDF to images) ([GitHub](https://github.com/Stirling-Tools/Stirling-PDF))
+- [SearXNG](https://docs.searxng.org) (private image search) ([GitHub](https://github.com/searxng/searxng))
+- [GraphicsMagick](http://www.graphicsmagick.org), through n8n's [Edit Image](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.editimage/) node
+- [Google Drive API](https://developers.google.com/drive/api) (service account)
+- [Uptime Kuma](https://github.com/louislam/uptime-kuma)
+- [Discord webhooks](https://discord.com/developers/docs/resources/webhook)
+- [Docker](https://www.docker.com) / [Portainer](https://www.portainer.io)
+- [JavaScript](https://developer.mozilla.org/en-US/docs/Web/JavaScript) (n8n Code nodes)
+- [Python](https://www.python.org) (build scripts that generate the workflow files)
+- [Node.js](https://nodejs.org) (offline tests)
 
 The whole thing runs on a single homelab box with an 8 GB GTX 1080 and 16 GB of RAM.
 
