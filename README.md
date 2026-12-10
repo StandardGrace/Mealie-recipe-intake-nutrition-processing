@@ -117,6 +117,8 @@ This started as "get our recipes into one place" and grew one problem at a time.
 
 **Not having to check on it.** The last piece made it something I don't have to think about. Crashes and problems go to my Discord homelab channel, and Uptime Kuma notices if a night's run never happens at all. Mealie itself is watched by Kuma too.
 
+**When the server runs short on memory.** In December, Kuma posted to Discord at 3 am: Mealie was down, and nightly care couldn't load 666 recipes. Mealie's own log showed it hadn't crashed. It had jammed. On a night when the homelab box was likely short on memory, Mealie answered slowly, but the workflow kept sending a request every 50 ms without waiting, and the pile-up used every database connection Mealie had. The server is what it is, so the fix went into the workflow: load one recipe at a time, and stop asking after five failures in a row.
+
 ## Author
 Patrick Grace — [patrickmgrace.com](https://www.patrickmgrace.com/) — GitHub: [StandardGrace](https://github.com/StandardGrace)
 

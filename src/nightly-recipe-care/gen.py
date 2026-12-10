@@ -11,12 +11,13 @@ def http(n,pos,url,method="GET",auth=True,body=None,batch=None,bsize=1,timeout=N
     if batch is not None: p["options"]["batching"]={"batch":{"batchSize":bsize,"batchInterval":batch}}
     if timeout: p["options"]["timeout"]=timeout
     d={"parameters":p,"name":n,"type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":pos}; d.update(x); return d
+def loop(n,pos): return {"parameters":{"batchSize":1,"options":{}},"name":n,"type":"n8n-nodes-base.splitInBatches","typeVersion":3,"position":pos}
 PREVIEW="($('Settings').first().json.previewOnly === true || String($('Settings').first().json.previewOnly).toLowerCase() === 'true')"
 settings={"parameters":{"assignments":{"assignments":[
   {"id":"s1","name":"previewOnly","value":True,"type":"boolean"},
   {"id":"s2","name":"useThinking","value":False,"type":"boolean"}]},"options":{}},
   "name":"Settings","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[220,0]}
-note={"parameters":{"width":620,"height":420,"content":"## Nightly recipe care\nRuns every night at 3:00 (set in **Every night**). Looks at every recipe in Mealie:\n- **New recipe** (added in Mealie): AI tags added to yours (once - a tag you remove stays removed), servings estimated if missing, metric/imperial conversions, nutrition. Nutrition that came with the recipe is kept and rated.\n- **Ingredients or servings changed**: conversions and nutrition redone.\n- **\"Database didn't answer\"**: nutrition tried again.\n- Every AI step gets a second try right away in the other mode (with / without thinking); Health Canada and Mealie get a second, slower try.\n- Anything still failing is tried again the next night.\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = show what would happen, save nothing. Turn it OFF before switching the workflow on.\n- **useThinking** = slower AI with thinking for nutrition.\n\n**Find work** has an **ONLY** list to test on specific recipes."},
+note={"parameters":{"width":620,"height":460,"content":"## Nightly recipe care\nRuns every night at 3:00 (set in **Every night**). Looks at every recipe in Mealie:\n- **New recipe** (added in Mealie): AI tags added to yours (once - a tag you remove stays removed), servings estimated if missing, metric/imperial conversions, nutrition. Nutrition that came with the recipe is kept and rated.\n- **Ingredients or servings changed**: conversions and nutrition redone.\n- **\"Database didn't answer\"**: nutrition tried again.\n- Every AI step gets a second try right away in the other mode (with / without thinking); Health Canada and Mealie get a second, slower try.\n- Recipes are loaded from Mealie one at a time (each waits for the one before). After 5 failed loads in a row the rest are skipped, so a stuck Mealie isn't flooded.\n- Anything still failing is tried again the next night.\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = show what would happen, save nothing. Turn it OFF before switching the workflow on.\n- **useThinking** = slower AI with thinking for nutrition.\n\n**Find work** has an **ONLY** list to test on specific recipes."},
   "name":"How it works","type":"n8n-nodes-base.stickyNote","typeVersion":1,"position":[-60,-480]}
 nodes=[note,
  {"parameters":{"rule":{"interval":[{"field":"days","triggerAtHour":3}]}},"name":"Every night","type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.2,"position":[0,-100]},
@@ -30,11 +31,25 @@ nodes=[note,
  http("Get tag list",[1040,0],M+"/api/organizers/tags?perPage=-1",executeOnce=True),
  http("Get all recipes",[880,0],M+"/api/recipes?perPage=-1",executeOnce=True),
  code("List recipes","list.js",[1100,0]),
- http("Get full recipes",[1320,0],"="+M+"/api/recipes/{{ $json.slug }}",batch=50,bsize=1,timeout=30000,**CONT),
+ # Recipes are loaded one at a time: each request waits for the one before (n8n's batching only spaces out
+ # when requests start, so a slow Mealie got flooded). After 5 failed loads in a row the rest are skipped.
+ loop("Loop: load recipes",[0,0]),
+ code("Failures in a row","streak.js",[0,0]),
+ ifn("Keep loading?","={{ $json.keepGoing === true }}",[0,0]),
+ http("Load recipe",[0,0],"="+M+"/api/recipes/{{ $json.slug }}",timeout=30000,**CONT),
+ code("Note load result","note_load.js",[0,0]),
+ code("Skip, Mealie not answering","skip_load.js",[0,0]),
+ code("Get full recipes","loaded.js",[0,0]),
  code("Failed loads","failed_loads.js",[1440,0]),
  ifn("Any failed loads?","={{ $json.retry === true }}",[1540,0]),
  {"parameters":{"amount":30,"unit":"seconds"},"name":"Wait before reloading","type":"n8n-nodes-base.wait","typeVersion":1.1,"position":[1640,150],"webhookId":"7c1f1d5e-nightly-wait-load"},
- http("Get full recipes (retry)",[1740,150],"="+M+"/api/recipes/{{ $json.slug }}",batch=500,bsize=1,timeout=60000,**CONT),
+ loop("Loop: reload recipes",[0,0]),
+ code("Failures in a row (retry)","streak_retry.js",[0,0]),
+ ifn("Keep reloading?","={{ $json.keepGoing === true }}",[0,0]),
+ http("Reload recipe",[0,0],"="+M+"/api/recipes/{{ $json.slug }}",timeout=60000,**CONT),
+ code("Note reload result","note_load_retry.js",[0,0]),
+ code("Skip, Mealie not answering (retry)","skip_load.js",[0,0]),
+ code("Get full recipes (retry)","loaded.js",[0,0]),
  {**code("Find work","find.js",[1860,0]),"executeOnce":True},
  ifn("Existing recipe?","={{ $json.baseline === true }}",[1760,0]),
  ifn("Record fingerprint?","={{ !"+PREVIEW+" }}",[1980,-250]),
@@ -85,8 +100,12 @@ nodes=[note,
 c=lambda *t:{"main":[[{"node":x,"type":"main","index":0} for x in ts] for ts in t]}
 conn={"Every night":c(["Settings"]),"Start (manual)":c(["Settings"]),"Settings":c(["Get CNF foods"]),"Get CNF foods":c(["Check food list"]),"Check food list":c(["Food list OK?"]),
  "Food list OK?":c(["Get tag list"],["Wait 1 minute"]),"Wait 1 minute":c(["Get CNF foods (retry)"]),"Get CNF foods (retry)":c(["Get tag list"]),
- "Get tag list":c(["Get all recipes"]),"Get all recipes":c(["List recipes"]),"List recipes":c(["Get full recipes"]),"Get full recipes":c(["Failed loads"]),"Failed loads":c(["Any failed loads?"]),"Any failed loads?":c(["Wait before reloading"],["Find work"]),
- "Wait before reloading":c(["Get full recipes (retry)"]),"Get full recipes (retry)":c(["Find work"]),
+ "Get tag list":c(["Get all recipes"]),"Get all recipes":c(["List recipes"]),"List recipes":c(["Loop: load recipes"]),
+ "Loop: load recipes":c(["Get full recipes"],["Failures in a row"]),"Failures in a row":c(["Keep loading?"]),"Keep loading?":c(["Load recipe"],["Skip, Mealie not answering"]),
+ "Load recipe":c(["Note load result"]),"Note load result":c(["Loop: load recipes"]),"Skip, Mealie not answering":c(["Loop: load recipes"]),"Get full recipes":c(["Failed loads"]),"Failed loads":c(["Any failed loads?"]),"Any failed loads?":c(["Wait before reloading"],["Find work"]),
+ "Wait before reloading":c(["Loop: reload recipes"]),
+ "Loop: reload recipes":c(["Get full recipes (retry)"],["Failures in a row (retry)"]),"Failures in a row (retry)":c(["Keep reloading?"]),"Keep reloading?":c(["Reload recipe"],["Skip, Mealie not answering (retry)"]),
+ "Reload recipe":c(["Note reload result"]),"Note reload result":c(["Loop: reload recipes"]),"Skip, Mealie not answering (retry)":c(["Loop: reload recipes"]),"Get full recipes (retry)":c(["Find work"]),
  "Find work":c(["Existing recipe?"]),"Existing recipe?":c(["Record fingerprint?"],["Loop Over Recipes"]),"Record fingerprint?":c(["Loop Over Fingerprints"],[]),"Loop Over Fingerprints":c(["Fingerprints saved"],["Save fingerprint"]),"Save fingerprint":c(["Loop Over Fingerprints"]),
  "Loop Over Recipes":c(["Final report"],["Tags?"]),
  "Tags?":c(["Build tag request"],["Convert?"]),"Build tag request":c(["Ask Ollama (tags)"]),"Ask Ollama (tags)":c(["Read tags"]),"Read tags":c(["Try tags again?"]),"Try tags again?":c(["Build tag request (no thinking)"],["Convert?"]),
@@ -102,11 +121,14 @@ conn={"Every night":c(["Settings"]),"Start (manual)":c(["Settings"]),"Settings":
 # Layout: the start runs left to right with no lines doubling back.
 POS={"Every night":[0,-100],"Start (manual)":[0,100],"Settings":[200,0],"Get CNF foods":[380,0],"Check food list":[560,0],"Food list OK?":[740,0],
  "Wait 1 minute":[900,200],"Get CNF foods (retry)":[1080,200],"Get tag list":[1260,0],"Get all recipes":[1440,0],"List recipes":[1620,0],
- "Get full recipes":[1800,0],"Failed loads":[1980,0],"Any failed loads?":[2160,0],"Wait before reloading":[2320,200],"Get full recipes (retry)":[2500,200],"Loop Over Fingerprints":[3360,-300],"Save fingerprint":[3580,-200],"Fingerprints saved":[3580,-420],
- "Find work":[2680,0],"How it works":[-60,-520]}
+ "Loop: load recipes":[1800,0],"Failures in a row":[2008,192],"Keep loading?":[2216,192],"Load recipe":[2424,96],"Note load result":[2632,96],"Skip, Mealie not answering":[2424,288],"Get full recipes":[2424,-96],
+ "Failed loads":[2840,0],"Any failed loads?":[3016,0],"Wait before reloading":[3176,304],
+ "Loop: reload recipes":[3352,304],"Failures in a row (retry)":[3560,496],"Keep reloading?":[3768,496],"Reload recipe":[3976,400],"Note reload result":[4184,400],"Skip, Mealie not answering (retry)":[3976,592],"Get full recipes (retry)":[3976,208],
+ "Loop Over Fingerprints":[5072,-300],"Save fingerprint":[5292,-200],"Fingerprints saved":[5292,-420],
+ "Find work":[4392,0],"How it works":[-60,-520]}
 for n in nodes:
     if n['name'] in POS: n['position']=POS[n['name']]
-    elif n['position'][0]>=1760: n['position']=[n['position'][0]+1160,n['position'][1]]
+    elif n['position'][0]>=1760: n['position']=[n['position'][0]+1160+1712,n['position'][1]]
 names={n['name'] for n in nodes}
 assert len(names)==len(nodes)
 for k,v in conn.items():
