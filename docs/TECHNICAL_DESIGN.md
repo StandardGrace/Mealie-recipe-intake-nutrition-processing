@@ -87,7 +87,7 @@ Recipes read from scans are tagged **Needs Review**, with a note to check amount
 
 1. **Tag fixes.** A recipe with a photo but no photo tag gets **Photo: Online** if it was imported from a website, otherwise **Photo: Ours**.
 2. **Pick recipes:**
-   - recipes with no photo, plus any tagged **REPLACE-Photo**
+   - recipes with no photo, plus any tagged **REPLACE-Photo**, loaded from Mealie one at a time like nightly care's (5 failures in a row skip the rest, then a second try)
    - replacements first, then newest first, up to `maxPerRun` a night
    - a recipe whose last search found nothing waits `retryAfterDays` (30) before it's tried again
 3. **Search** SearXNG for "<recipe name> recipe".
@@ -134,7 +134,7 @@ Mealie's `extras` field only holds strings, and a PATCH replaces it whole, so ev
 
 - **Preview first.** Every recipe workflow has a `previewOnly` setting, on by default. A preview reads everything and reports what it would do, and saves and moves nothing. Importing a new version of a workflow resets its settings to the file's defaults, so preview is always the starting point.
 - **Retry inside the same run.** A model answer that's cut off or unreadable is retried at once with the thinking mode switched. A recipe Mealie didn't send is loaded again more slowly, and a vision failure falls back to OCR. Only what still fails waits for the next night.
-- **One request at a time.** n8n's request batching only staggers when requests *start*. It keeps sending even when Mealie slows down, so requests pile up. Saves, and nightly care's recipe loads, go through a one-at-a-time loop instead, and the loads stop after 5 failures in a row so a stuck Mealie isn't flooded.
+- **One request at a time.** n8n's request batching only staggers when requests *start*. It keeps sending even when Mealie slows down, so requests pile up. Saves, and both nightly workflows' recipe loads, go through a one-at-a-time loop instead, and the loads stop after 5 failures in a row so a stuck Mealie isn't flooded.
 - **Saving safely.** Mealie rewrites the whole recipe on every save, so two overlapping saves can duplicate an ingredient list. Each save carries a unique mark in `extras`. If a save times out, the workflow waits 30 seconds, reads the recipe back, and only saves again if the mark isn't there.
 - **Re-read before writing.** Each workflow loads a fresh copy of a recipe right before updating it, and changes only its own fields.
 - **No stale data in loops.** Inside an n8n loop, a step that didn't run this time still returns its output from an *earlier* item. Every step that reads another step's output checks it belongs to the current file or recipe (by file ID or slug).
@@ -172,7 +172,7 @@ Mealie's `extras` field only holds strings, and a PATCH replaces it whole, so ev
 | Photo searches wasted on unreadable images | Ollama can't open WebP | Ask sites for JPG/PNG, and skip WebP before the vision check |
 | ~450 recipes silently missing from a photo run | Recipes failed to load, with nothing reported | A second, slower load try, and the report counts what still couldn't be read |
 | A correct cookbook photo rejected | The "matches the recipe" question was too literal | Dropped for scan photos (decision 13) |
-| Mealie down for 15 minutes at 3:00 on two nights, with 666 recipes "could not be loaded" | Mealie answered slowly (likely the server short on memory). The 50 ms pacing kept sending, all 15 of Mealie's database connections filled, and it locked up until the backlog cleared | Load one recipe at a time, and skip the rest after 5 failed loads in a row (decision 16) |
+| Mealie down for 15 minutes at 3:00 on two nights, with 666 recipes "could not be loaded" | Mealie answered slowly (likely the server short on memory). The 50 ms pacing kept sending, all 15 of Mealie's database connections filled, and it locked up until the backlog cleared | Load one recipe at a time, and skip the rest after 5 failed loads in a row (decision 16), in nightly care and in Recipe photos, which loaded recipes the same way |
 
 ## Repository layout
 
@@ -198,6 +198,7 @@ cd src/nightly-recipe-care
 python3 gen.py      # writes nightly_recipe_care.json from the .js files
 node test.js        # runs the Code nodes offline against sample recipes
 node test_loading.js  # runs the recipe-loading loops against a fake Mealie: normal, flaky, stuck and down
+                      # (src/recipe-photos has its own test_loading.js for the photo workflow's loops)
 ```
 
 The tests feed sample inputs (recipes, model answers, search results, Mealie errors) through the real Code-node files with a small emulator. They cover the decision logic: what counts as new, how a recipe is rated, which photo wins, what gets reported as a problem. Talking to Mealie, Ollama and the other services is tested by running the workflow in preview mode.
