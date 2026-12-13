@@ -3,8 +3,8 @@
     {
       "parameters": {
         "width": 640,
-        "height": 440,
-        "content": "## Recipe photos\nRuns every night at 4:30 (set in **Every night**), after the intake and nightly care.\n\nFor recipes with no photo (newest first, up to **maxPerRun** a night): searches images with SearXNG, downloads the top few, and asks the vision model to name the dish it sees and say whether that's clearly this recipe (watermarks are fine). Photos from recipe pages for the same dish are tried first, and a photo is never used on two recipes. The best one that passes goes onto the recipe, tagged **Photo: Online**, with a **Photo** note saying where it came from. If none pass, the recipe gets no photo and is tried again after **retryAfterDays**.\n\n**Wrong photo?** Tag the recipe **REPLACE-Photo** in Mealie. The next run searches again (ahead of new recipes), skips the page the wrong photo came from, swaps the photo and removes the tag. If nothing better turns up, the old photo and the tag stay and it's tried again after **retryAfterDays**.\n\nPhotos already in Mealie with no photo tag get **Photo: Online** (recipe imported from a website) or **Photo: Ours** (anything else).\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = show what would be picked, save nothing.\n- **maxPerRun**: recipes per night. 10 for testing; about 90 clears the backlog in a week.\n- **candidatesPerRecipe**: pictures checked per recipe.\n- **testSlugs**: recipe slugs (comma-separated) to search just those, for testing. In a preview they're searched even if they already have a photo. **Empty it for normal use.**"
+        "height": 480,
+        "content": "## Recipe photos\nRuns every night at 4:30 (set in **Every night**), after the intake and nightly care.\n\nFor recipes with no photo (newest first, up to **maxPerRun** a night): searches images with SearXNG, downloads the top few, and asks the vision model to name the dish it sees and say whether that's clearly this recipe (watermarks are fine). Photos from recipe pages for the same dish are tried first, and a photo is never used on two recipes. The best one that passes goes onto the recipe, tagged **Photo: Online**, with a **Photo** note saying where it came from. If none pass, the recipe gets no photo and is tried again after **retryAfterDays**.\n\n**Wrong photo?** Tag the recipe **REPLACE-Photo** in Mealie. The next run searches again (ahead of new recipes), skips the page the wrong photo came from, swaps the photo and removes the tag. If nothing better turns up, the old photo and the tag stay and it's tried again after **retryAfterDays**.\n\nPhotos already in Mealie with no photo tag get **Photo: Online** (recipe imported from a website) or **Photo: Ours** (anything else).\n\nRecipes are loaded from Mealie one at a time (each waits for the one before). After 5 failed loads in a row the rest are skipped, so a stuck Mealie isn't flooded.\n\nAt the end of a real run, the result goes to **Recipe system alerts** (Kuma check-in, and Discord if something went wrong).\n\n**Settings:**\n- **previewOnly** ON = show what would be picked, save nothing.\n- **maxPerRun**: recipes per night. 10 for testing; about 90 clears the backlog in a week.\n- **candidatesPerRecipe**: pictures checked per recipe.\n- **testSlugs**: recipe slugs (comma-separated) to search just those, for testing. In a preview they're searched even if they already have a photo. **Empty it for normal use.**"
       },
       "name": "How it works",
       "type": "n8n-nodes-base.stickyNote",
@@ -235,28 +235,115 @@
     },
     {
       "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop: load recipes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Before loading the next recipe: how many loads in a row have failed?\n// After 5 in a row, Mealie isn't answering, so the rest are skipped instead of each waiting for a timeout.\nconst MAX_IN_A_ROW = 5;\nlet streak = 0;\ntry { streak = $('Note load result').last().json._streak || 0; } catch (e) { /* first recipe: nothing loaded yet */ }\nreturn { json: { slug: $json.slug, streak, keepGoing: streak < MAX_IN_A_ROW } };\n"
+      },
+      "name": "Failures in a row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1748,
+        -8
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Keep_loading_",
+              "leftValue": "={{ $json.keepGoing === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Keep loading?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1956,
+        -8
+      ]
+    },
+    {
+      "parameters": {
         "method": "GET",
         "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
         "options": {
-          "batching": {
-            "batch": {
-              "batchSize": 1,
-              "batchInterval": 50
-            }
-          },
           "timeout": 30000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
       },
-      "name": "Get full recipes",
+      "name": "Load recipe",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1540,
-        -200
+        2164,
+        -104
       ],
       "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pass on what Mealie sent for this recipe, and keep count of failed loads in a row.\nconst r = $json;\nconst ok = !!(r && r.slug);\nconst streak = ok ? 0 : ($('Failures in a row').first().json.streak || 0) + 1;\nreturn { json: { ...r, _streak: streak } };\n"
+      },
+      "name": "Note load result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2372,
+        -104
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mealie didn't answer 5 loads in a row: don't send this one (it would only wait for a timeout).\nreturn { json: { error: 'not loaded: Mealie stopped answering (5 loads in a row failed)', slug_not_loaded: $json.slug } };\n"
+      },
+      "name": "Skip, Mealie not answering",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2164,
+        88
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Every recipe from the loop above, in the same order as the list (the count of failures in a row is dropped).\nreturn $input.all().map(i => { const { _streak, ...j } = i.json; return { json: j }; });\n"
+      },
+      "name": "Get full recipes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2164,
+        -296
+      ]
     },
     {
       "parameters": {
@@ -266,7 +353,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1760,
+        2580,
         -200
       ]
     },
@@ -298,7 +385,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        1980,
+        2756,
         -200
       ]
     },
@@ -311,35 +398,122 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        2200,
-        -50
+        2916,
+        184
       ],
       "webhookId": "3b9e2a61-photos-wait-load"
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop: reload recipes",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3092,
+        184
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Before loading the next recipe: how many loads in a row have failed?\n// After 5 in a row, Mealie isn't answering, so the rest are skipped instead of each waiting for a timeout.\nconst MAX_IN_A_ROW = 5;\nlet streak = 0;\ntry { streak = $('Note reload result').last().json._streak || 0; } catch (e) { /* first recipe: nothing loaded yet */ }\nreturn { json: { slug: $json.slug, streak, keepGoing: streak < MAX_IN_A_ROW } };\n"
+      },
+      "name": "Failures in a row (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        376
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "Keep_reloading_",
+              "leftValue": "={{ $json.keepGoing === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Keep reloading?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3508,
+        376
+      ]
     },
     {
       "parameters": {
         "method": "GET",
         "url": "=http://your-server:9925/api/recipes/{{ $json.slug }}",
         "options": {
-          "batching": {
-            "batch": {
-              "batchSize": 1,
-              "batchInterval": 500
-            }
-          },
           "timeout": 60000
         },
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth"
       },
-      "name": "Get full recipes (retry)",
+      "name": "Reload recipe",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2420,
-        -50
+        3716,
+        280
       ],
       "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pass on what Mealie sent for this recipe, and keep count of failed loads in a row.\nconst r = $json;\nconst ok = !!(r && r.slug);\nconst streak = ok ? 0 : ($('Failures in a row (retry)').first().json.streak || 0) + 1;\nreturn { json: { ...r, _streak: streak } };\n"
+      },
+      "name": "Note reload result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3924,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mealie didn't answer 5 loads in a row: don't send this one (it would only wait for a timeout).\nreturn { json: { error: 'not loaded: Mealie stopped answering (5 loads in a row failed)', slug_not_loaded: $json.slug } };\n"
+      },
+      "name": "Skip, Mealie not answering (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3716,
+        472
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Every recipe from the loop above, in the same order as the list (the count of failures in a row is dropped).\nreturn $input.all().map(i => { const { _streak, ...j } = i.json; return { json: j }; });\n"
+      },
+      "name": "Get full recipes (retry)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3716,
+        88
+      ]
     },
     {
       "parameters": {
@@ -349,7 +523,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2640,
+        4132,
         -200
       ],
       "executeOnce": true
@@ -363,7 +537,7 @@
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
       "position": [
-        2860,
+        4352,
         -200
       ]
     },
@@ -375,7 +549,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3080,
+        4572,
         -400
       ]
     },
@@ -407,7 +581,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        3080,
+        4572,
         -100
       ]
     },
@@ -447,7 +621,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3300,
+        4792,
         -100
       ],
       "onError": "continueRegularOutput"
@@ -460,7 +634,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3520,
+        5012,
         -100
       ]
     },
@@ -492,7 +666,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        3740,
+        5232,
         -100
       ]
     },
@@ -532,7 +706,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3960,
+        5452,
         -200
       ],
       "alwaysOutputData": true,
@@ -546,7 +720,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4180,
+        5672,
         -200
       ]
     },
@@ -578,7 +752,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        4400,
+        5892,
         -200
       ]
     },
@@ -612,7 +786,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4620,
+        6112,
         -300
       ],
       "alwaysOutputData": true,
@@ -626,7 +800,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4840,
+        6332,
         -300
       ]
     },
@@ -638,7 +812,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        5060,
+        6552,
         -100
       ]
     },
@@ -670,7 +844,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        5280,
+        6772,
         -100
       ]
     },
@@ -702,7 +876,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        5500,
+        6992,
         -200
       ]
     },
@@ -735,7 +909,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        5720,
+        7212,
         -300
       ],
       "onError": "continueRegularOutput"
@@ -754,7 +928,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        5940,
+        7432,
         -200
       ],
       "onError": "continueRegularOutput"
@@ -767,7 +941,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        6160,
+        7652,
         -200
       ]
     },
@@ -799,7 +973,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        6380,
+        7872,
         -200
       ]
     },
@@ -820,7 +994,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        6600,
+        8092,
         -300
       ],
       "onError": "continueRegularOutput"
@@ -833,7 +1007,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        6820,
+        8312,
         -100
       ]
     },
@@ -845,7 +1019,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3080,
+        4572,
         -620
       ]
     },
@@ -877,7 +1051,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        3300,
+        4792,
         -620
       ]
     },
@@ -896,7 +1070,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3520,
+        5012,
         -620
       ],
       "onError": "continueRegularOutput"
@@ -1020,7 +1194,87 @@
       "main": [
         [
           {
+            "node": "Loop: load recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop: load recipes": {
+      "main": [
+        [
+          {
             "node": "Get full recipes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failures in a row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failures in a row": {
+      "main": [
+        [
+          {
+            "node": "Keep loading?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep loading?": {
+      "main": [
+        [
+          {
+            "node": "Load recipe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip, Mealie not answering",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load recipe": {
+      "main": [
+        [
+          {
+            "node": "Note load result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Note load result": {
+      "main": [
+        [
+          {
+            "node": "Loop: load recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip, Mealie not answering": {
+      "main": [
+        [
+          {
+            "node": "Loop: load recipes",
             "type": "main",
             "index": 0
           }
@@ -1071,7 +1325,87 @@
       "main": [
         [
           {
+            "node": "Loop: reload recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop: reload recipes": {
+      "main": [
+        [
+          {
             "node": "Get full recipes (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failures in a row (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failures in a row (retry)": {
+      "main": [
+        [
+          {
+            "node": "Keep reloading?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep reloading?": {
+      "main": [
+        [
+          {
+            "node": "Reload recipe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip, Mealie not answering (retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reload recipe": {
+      "main": [
+        [
+          {
+            "node": "Note reload result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Note reload result": {
+      "main": [
+        [
+          {
+            "node": "Loop: reload recipes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip, Mealie not answering (retry)": {
+      "main": [
+        [
+          {
+            "node": "Loop: reload recipes",
             "type": "main",
             "index": 0
           }
